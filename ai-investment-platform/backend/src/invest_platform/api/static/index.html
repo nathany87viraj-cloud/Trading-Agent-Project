@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Investment Platform — price data</title>
+<style>
+  /* Palette roles, defined once so light/dark swap in one place and the
+     rest of the stylesheet is written against roles rather than raw hex. */
+  :root {
+    color-scheme: light;
+    --surface-1: #fcfcfb;
+    --plane: #f9f9f7;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #898781;
+    --grid: #e1e0d9;
+    --axis: #c3c2b7;
+    --border: rgba(11, 11, 11, 0.10);
+    --pos: #2a78d6;   /* diverging pole: up   */
+    --neg: #e34948;   /* diverging pole: down */
+    --good: #006300;
+    --hover-wash: rgba(11, 11, 11, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --surface-1: #1a1a19;
+      --plane: #0d0d0d;
+      --text-primary: #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted: #898781;
+      --grid: #2c2c2a;
+      --axis: #383835;
+      --border: rgba(255, 255, 255, 0.10);
+      --pos: #3987e5;
+      --neg: #e66767;
+      --good: #0ca30c;
+      --hover-wash: rgba(255, 255, 255, 0.06);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-1: #1a1a19;
+    --plane: #0d0d0d;
+    --text-primary: #ffffff;
+    --text-secondary: #c3c2b7;
+    --text-muted: #898781;
+    --grid: #2c2c2a;
+    --axis: #383835;
+    --border: rgba(255, 255, 255, 0.10);
+    --pos: #3987e5;
+    --neg: #e66767;
+    --good: #0ca30c;
+    --hover-wash: rgba(255, 255, 255, 0.06);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 24px 64px;
+    background: var(--plane);
+    color: var(--text-primary);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  header.page { margin-bottom: 24px; }
+  header.page h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  header.page p { margin: 0; color: var(--text-secondary); }
+
+  /* ── stat tiles ─────────────────────────────────────────────── */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .tile .label { color: var(--text-secondary); font-size: 12px; margin-bottom: 6px; }
+  .tile .value { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
+  .tile .sub { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+
+  /* ── filter row: one row, above everything it scopes ─────────── */
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 20px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field > span { font-size: 12px; color: var(--text-secondary); }
+  select, button {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; cursor: pointer;
+  }
+  select { min-width: 190px; }
+  .presets { display: flex; gap: 2px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+  .presets button { border: none; background: none; padding: 5px 11px; border-radius: 6px; color: var(--text-secondary); }
+  .presets button:hover { background: var(--hover-wash); }
+  .presets button[aria-pressed="true"] { background: var(--hover-wash); color: var(--text-primary); font-weight: 600; }
+
+  /* ── cards ──────────────────────────────────────────────────── */
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px 12px; margin-bottom: 16px; }
+  .card > header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+  .card h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .card .note { color: var(--text-muted); font-size: 12px; }
+
+  /* Hero figure: the one number this view leads with. Proportional
+     figures (no tabular-nums) — at 44px tabular digits read loose. */
+  .hero { text-align: right; }
+  .hero .price { font-size: 44px; font-weight: 600; line-height: 1.05; letter-spacing: -0.02em; }
+  .hero .delta { font-size: 13px; color: var(--text-secondary); }
+  .hero .delta strong { font-weight: 600; }
+
+  /* Charts hold their previous render while refetching — no skeleton,
+     no layout jump. */
+  .stale { opacity: 0.45; transition: opacity 120ms; }
+  figure { margin: 0; }
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { fill: var(--text-muted); font-size: 11px; }
+  .tick-line { stroke: var(--grid); stroke-width: 1; }
+  .axis-line { stroke: var(--axis); stroke-width: 1; }
+  .series-line { fill: none; stroke: var(--pos); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .area-wash { fill: var(--pos); opacity: 0.10; }
+  .crosshair { stroke: var(--axis); stroke-width: 1; pointer-events: none; }
+  .focus-dot { stroke: var(--surface-1); stroke-width: 2; pointer-events: none; }
+  .bar-value { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .bar-name { fill: var(--text-primary); font-size: 11px; font-weight: 500; }
+
+  /* ── tooltip ────────────────────────────────────────────────── */
+  .tip {
+    position: fixed; z-index: 20; pointer-events: none; opacity: 0;
+    background: var(--surface-1); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 12px; min-width: 132px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    transition: opacity 80ms;
+  }
+  .tip .when { color: var(--text-secondary); margin-bottom: 5px; }
+  .tip .row { display: flex; align-items: center; gap: 7px; margin-top: 3px; }
+  .tip .key { width: 12px; height: 2px; border-radius: 1px; flex: none; }
+  .tip .num { font-weight: 600; font-variant-numeric: tabular-nums; margin-left: auto; }
+  .tip .lbl { color: var(--text-secondary); }
+
+  /* ── table view (the ungated path to every value) ───────────── */
+  details.table-view { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 10px; }
+  details.table-view summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+  .scroll { overflow-x: auto; max-height: 340px; overflow-y: auto; margin-top: 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: right; padding: 5px 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; font-variant-numeric: normal; }
+  thead th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary); font-weight: 600; border-bottom: 1px solid var(--border); }
+  tbody tr:nth-child(even) { background: var(--hover-wash); }
+
+  .msg { padding: 14px 0; color: var(--text-secondary); }
+  .msg code { background: var(--hover-wash); padding: 2px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="page">
+    <h1>AI Investment Platform — ingested price data</h1>
+    <p>Read-only view of the daily bars in <code>platform.db</code>. Phase 0 data; no positions, no agents, no orders.</p>
+  </header>
+
+  <section class="tiles" id="tiles" aria-label="Coverage summary"></section>
+
+  <div class="filters">
+    <label class="field">
+      <span>Instrument</span>
+      <select id="symbol" aria-label="Instrument"></select>
+    </label>
+    <div class="field">
+      <span>Window</span>
+      <div class="presets" id="presets" role="group" aria-label="Time window"></div>
+    </div>
+  </div>
+
+  <section class="card">
+    <header>
+      <div>
+        <h2 id="price-title">Daily close</h2>
+        <div class="note" id="price-note"></div>
+      </div>
+      <div class="hero">
+        <div class="price" id="hero-price">—</div>
+        <div class="delta" id="hero-delta"></div>
+      </div>
+    </header>
+    <figure id="price-fig" aria-label="Daily closing price over the selected window"></figure>
+    <figure id="volume-fig" aria-label="Daily volume over the selected window"></figure>
+    <details class="table-view">
+      <summary>Table view — every bar in this window</summary>
+      <div class="scroll"><table id="bars-table"></table></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <header>
+      <div>
+        <h2>Return across the window</h2>
+        <div class="note" id="returns-note">First close to last close, per instrument.</div>
+      </div>
+    </header>
+    <figure id="returns-fig" aria-label="Percent return per instrument across the selected window"></figure>
+    <details class="table-view">
+      <summary>Table view — all instruments</summary>
+      <div class="scroll"><table id="returns-table"></table></div>
+    </details>
+  </section>
+
+</div>
+
+<div class="tip" id="tip" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+const SVG = "http://www.w3.org/2000/svg";
+const el = (id) => document.getElementById(id);
+const tip = el("tip");
+
+// Window presets. 23 months is what ingest_prices.py pulls, so it is the
+// default and the widest honest option.
+const PRESETS = [
+  { label: "1M", months: 1 },
+  { label: "3M", months: 3 },
+  { label: "6M", months: 6 },
+  { label: "1Y", months: 12 },
+  { label: "23M", months: 23 },
+];
+
+const state = { months: 23, symbol: null, bars: [], symbols: [] };
+
+/* ── formatting ─────────────────────────────────────────────────── */
+const fmtUSD = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtPct = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2) + "%";
+const fmtInt = (v) => v.toLocaleString("en-US");
+function fmtCompact(v) {
+  if (v == null) return "—";
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(1) + "B";
+  if (a >= 1e6) return (v / 1e6).toFixed(1) + "M";
+  if (a >= 1e3) return (v / 1e3).toFixed(1) + "K";
+  return String(v);
+}
+function fmtDate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", {
+    year: "numeric", month: "short", day: "numeric", timeZone: "UTC",
+  });
+}
+
+/* ── svg helpers ────────────────────────────────────────────────── */
+function svgEl(tag, attrs = {}) {
+  const n = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+}
+// Axis ticks land on clean numbers (0 / 100 / 200), never raw data extremes.
+function niceTicks(lo, hi, count = 5) {
+  if (!(hi > lo)) return [lo];
+  const raw = (hi - lo) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? 10 * mag;
+  const out = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(+t.toFixed(10));
+  return out;
+}
+
+/* ── tooltip ────────────────────────────────────────────────────── */
+// Labels come from the API, so every insertion is textContent — never an
+// innerHTML string concat.
+function showTip(x, y, when, rows) {
+  tip.textContent = "";
+  const head = document.createElement("div");
+  head.className = "when";
+  head.textContent = when;
+  tip.appendChild(head);
+  for (const r of rows) {
+    const line = document.createElement("div");
+    line.className = "row";
+    if (r.color) {
+      const key = document.createElement("span");
+      key.className = "key";
+      key.style.background = r.color;
+      line.appendChild(key);
+    }
+    const lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = r.label;
+    const num = document.createElement("span");
+    num.className = "num";
+    num.textContent = r.value;
+    line.append(lbl, num);
+    tip.appendChild(line);
+  }
+  tip.style.opacity = "1";
+  const box = tip.getBoundingClientRect();
+  const left = Math.min(Math.max(8, x + 14), window.innerWidth - box.width - 8);
+  const top = Math.min(Math.max(8, y - box.height - 12), window.innerHeight - box.height - 8);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+const hideTip = () => { tip.style.opacity = "0"; };
+
+/* ── price chart: line + crosshair ──────────────────────────────── */
+function drawPrice(fig, bars) {
+  fig.textContent = "";
+  if (!bars.length) return;
+
+  const W = fig.clientWidth || 900;
+  const H = 300;
+  const M = { top: 12, right: 62, bottom: 26, left: 8 };
+  const iw = W - M.left - M.right;
+  const ih = H - M.top - M.bottom;
+
+  const closes = bars.map((b) => b.close);
+  const lo = Math.min(...closes);
+  const hi = Math.max(...closes);
+  const ticks = niceTicks(lo - (hi - lo) * 0.06, hi + (hi - lo) * 0.06);
+  const yMin = Math.min(ticks[0], lo);
+  const yMax = Math.max(ticks[ticks.length - 1], hi);
+
+  const X = (i) => M.left + (bars.length === 1 ? iw / 2 : (i / (bars.length - 1)) * iw);
+  const Y = (v) => M.top + ih - ((v - yMin) / (yMax - yMin || 1)) * ih;
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
+
+  // Gridlines: hairline, solid, one step off surface, recessive.
+  for (const t of ticks) {
+    if (t < yMin || t > yMax) continue;
+    svg.appendChild(svgEl("line", { class: "tick-line", x1: M.left, x2: M.left + iw, y1: Y(t), y2: Y(t) }));
+    const lab = svgEl("text", { x: M.left + iw + 8, y: Y(t) + 4 });
+    lab.textContent = fmtUSD(t);
+    svg.appendChild(lab);
+  }
+
+  // Area wash at 10%, then the 2px line on top.
+  const d = bars.map((b, i) => `${i ? "L" : "M"}${X(i).toFixed(2)},${Y(b.close).toFixed(2)}`).join("");
+  svg.appendChild(svgEl("path", { class: "area-wash", d: `${d}L${X(bars.length - 1)},${Y(yMin)}L${X(0)},${Y(yMin)}Z` }));
+  svg.appendChild(svgEl("path", { class: "series-line", d }));
+
+  // X labels: first and last only — dense date ticks are noise when the
+  // crosshair reports the exact date on hover.
+  const xa = svgEl("text", { x: M.left, y: H - 6, "text-anchor": "start" });
+  xa.textContent = fmtDate(bars[0].date);
+  const xb = svgEl("text", { x: M.left + iw, y: H - 6, "text-anchor": "end" });
+  xb.textContent = fmtDate(bars[bars.length - 1].date);
+  svg.append(xa, xb);
+
+  // End marker: ≥8px, with a 2px surface ring so it stays legible.
+  svg.appendChild(svgEl("circle", {
+    class: "focus-dot", cx: X(bars.length - 1), cy: Y(bars[bars.length - 1].close), r: 4.5,
+    fill: "var(--pos)",
+  }));
+
+  const cross = svgEl("line", { class: "crosshair", y1: M.top, y2: M.top + ih, opacity: 0 });
+  const dot = svgEl("circle", { class: "focus-dot", r: 4.5, fill: "var(--pos)", opacity: 0 });
+  svg.append(cross, dot);
+
+  // The crosshair snaps to the nearest bar, so the reader aims at a date
+  // rather than at a 2px line.
+  const hit = svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent", style: "cursor:crosshair" });
+  svg.appendChild(hit);
+
+  function track(ev) {
+    const r = svg.getBoundingClientRect();
+    const px = ((ev.clientX - r.left) / r.width) * W;
+    const frac = (px - M.left) / iw;
+    const i = Math.max(0, Math.min(bars.length - 1, Math.round(frac * (bars.length - 1))));
+    const b = bars[i];
+    cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("opacity", 1);
+    dot.setAttribute("cx", X(i)); dot.setAttribute("cy", Y(b.close)); dot.setAttribute("opacity", 1);
+    showTip(ev.clientX, ev.clientY, fmtDate(b.date), [
+      { label: "Close", value: fmtUSD(b.close), color: "var(--pos)" },
+      { label: "Open", value: fmtUSD(b.open) },
+      { label: "High", value: fmtUSD(b.high) },
+      { label: "Low", value: fmtUSD(b.low) },
+      { label: "Volume", value: fmtCompact(b.volume) },
+    ]);
+  }
+  hit.addEventListener("pointermove", track);
+  hit.addEventListener("pointerleave", () => {
+    cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); hideTip();
+  });
+
+  fig.appendChild(svg);
+}
+
+/* ── volume: its own panel sharing the x-window ─────────────────
+   Deliberately NOT a second y-axis on the price chart. Volume and price
+   have unrelated scales; a dual-axis chart invites the reader to see
+   crossings that mean nothing.                                        */
+function drawVolume(fig, bars) {
+  fig.textContent = "";
+  if (!bars.length) return;
+
+  const W = fig.clientWidth || 900;
+  const H = 84;
+  const M = { top: 16, right: 62, bottom: 4, left: 8 };
+  const iw = W - M.left - M.right;
+  const ih = H - M.top - M.bottom;
+  const vols = bars.map((b) => b.volume || 0);
+  const vMax = Math.max(...vols, 1);
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
+  const cap = svgEl("text", { x: M.left, y: 10 });
+  cap.textContent = "Volume";
+  svg.appendChild(cap);
+
+  // A 2px surface gap separates neighbours; when 480 bars share the width
+  // there is less than 2px per slot, so the columns become a hairline
+  // density band instead — still honest, just not individually hoverable.
+  const slot = iw / bars.length;
+  const bw = Math.max(0.6, Math.min(24, slot - 2));
+  for (let i = 0; i < bars.length; i++) {
+    const h = (vols[i] / vMax) * ih;
+    if (h <= 0) continue;
+    svg.appendChild(svgEl("rect", {
+      x: (M.left + i * slot + (slot - bw) / 2).toFixed(2),
+      y: (M.top + ih - h).toFixed(2),
+      width: bw.toFixed(2), height: h.toFixed(2),
+      fill: "var(--pos)", opacity: 0.35,
+    }));
+  }
+  const lab = svgEl("text", { x: M.left + iw + 8, y: M.top + 4 });
+  lab.textContent = fmtCompact(vMax);
+  svg.appendChild(lab);
+  svg.appendChild(svgEl("line", { class: "axis-line", x1: M.left, x2: M.left + iw, y1: M.top + ih, y2: M.top + ih }));
+  fig.appendChild(svg);
+}
+
+/* ── returns: horizontal bars, diverging about zero ─────────────── */
+function drawReturns(fig, rows) {
+  fig.textContent = "";
+  if (!rows.length) return;
+
+  const sorted = [...rows].sort((a, b) => b.pct_change - a.pct_change);
+  const W = fig.clientWidth || 900;
+  const rowH = 26;
+  const M = { top: 8, right: 16, bottom: 22, left: 56 };
+  const H = M.top + sorted.length * rowH + M.bottom;
+  const iw = W - M.left - M.right;
+
+  const span = Math.max(...sorted.map((r) => Math.abs(r.pct_change)), 1) * 1.18;
+  const zero = M.left + iw / 2;
+  const X = (v) => zero + (v / span) * (iw / 2);
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
+
+  for (const t of niceTicks(-span, span, 6)) {
+    svg.appendChild(svgEl("line", { class: "tick-line", x1: X(t), x2: X(t), y1: M.top, y2: M.top + sorted.length * rowH }));
+    const lab = svgEl("text", { x: X(t), y: H - 6, "text-anchor": "middle" });
+    lab.textContent = (t > 0 ? "+" : "") + t.toFixed(0) + "%";
+    svg.appendChild(lab);
+  }
+
+  sorted.forEach((r, i) => {
+    const up = r.pct_change >= 0;
+    const color = up ? "var(--pos)" : "var(--neg)";
+    // 2px surface gap top and bottom keeps neighbours distinct without a
+    // stroke; ≤24px thick, so the row's leftover height stays as air.
+    const bh = Math.min(24, rowH - 8);
+    const y = M.top + i * rowH + (rowH - bh) / 2;
+    const x0 = up ? zero : X(r.pct_change);
+    const w = Math.abs(X(r.pct_change) - zero);
+
+    const g = svgEl("g", { tabindex: "0", role: "listitem", style: "cursor:default" });
+    // Full-row transparent hit area — bigger than the mark, so a 1% bar is
+    // still reliably hoverable.
+    g.appendChild(svgEl("rect", { x: M.left, y: M.top + i * rowH, width: iw, height: rowH, fill: "transparent" }));
+    // 4px rounded data-end, square at the baseline: draw a rounded rect and
+    // cover the zero-side corners.
+    g.appendChild(svgEl("rect", { x: x0, y, width: Math.max(w, 1), height: bh, rx: 4, fill: color }));
+    if (w > 4) {
+      g.appendChild(svgEl("rect", { x: up ? zero : zero - 4, y, width: 4, height: bh, fill: color }));
+    }
+
+    const name = svgEl("text", { class: "bar-name", x: M.left - 10, y: y + bh / 2 + 4, "text-anchor": "end" });
+    name.textContent = r.symbol;
+    // Direct value labels on every bar: they double as the relief for the
+    // sub-3:1 contrast case and keep identity off color alone.
+    const val = svgEl("text", {
+      class: "bar-value",
+      x: up ? X(r.pct_change) + 7 : X(r.pct_change) - 7,
+      y: y + bh / 2 + 4,
+      "text-anchor": up ? "start" : "end",
+    });
+    val.textContent = fmtPct(r.pct_change);
+    g.append(name, val);
+
+    const detail = (ev) => {
+      const box = g.getBoundingClientRect();
+      showTip(ev.clientX ?? box.right, ev.clientY ?? box.top + box.height, `${r.symbol} · ${r.sector}`, [
+        { label: "Return", value: fmtPct(r.pct_change), color },
+        { label: "First close", value: fmtUSD(r.first_close) },
+        { label: "Last close", value: fmtUSD(r.last_close) },
+        { label: "Bars", value: fmtInt(r.bars) },
+      ]);
+    };
+    g.addEventListener("pointermove", detail);
+    g.addEventListener("focus", detail);
+    g.addEventListener("pointerleave", hideTip);
+    g.addEventListener("blur", hideTip);
+    svg.appendChild(g);
+  });
+
+  svg.appendChild(svgEl("line", { class: "axis-line", x1: zero, x2: zero, y1: M.top, y2: M.top + sorted.length * rowH }));
+  fig.appendChild(svg);
+}
+
+/* ── tables: the path to every value without hovering ───────────── */
+function drawTable(table, cols, rows) {
+  table.textContent = "";
+  const thead = document.createElement("thead");
+  const htr = document.createElement("tr");
+  for (const c of cols) {
+    const th = document.createElement("th");
+    th.textContent = c.label;
+    th.scope = "col";
+    htr.appendChild(th);
+  }
+  thead.appendChild(htr);
+  const tbody = document.createElement("tbody");
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    for (const c of cols) {
+      const td = document.createElement("td");
+      td.textContent = c.get(r);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.append(thead, tbody);
+}
+
+/* ── render passes ──────────────────────────────────────────────── */
+function renderTiles(cov) {
+  const tiles = [
+    { label: "Instruments", value: fmtInt(cov.instruments), sub: "US large-cap universe" },
+    { label: "Daily bars", value: fmtInt(cov.bars), sub: `interval 1d · window ${cov.window_months}mo` },
+    { label: "Window start", value: cov.first_date ? fmtDate(cov.first_date) : "—", sub: `requested from ${cov.window_start}` },
+    { label: "Latest session", value: cov.last_date ? fmtDate(cov.last_date) : "—", sub: "most recent settled close" },
+  ];
+  const host = el("tiles");
+  host.textContent = "";
+  for (const t of tiles) {
+    const d = document.createElement("div");
+    d.className = "tile";
+    for (const [cls, text] of [["label", t.label], ["value", t.value], ["sub", t.sub]]) {
+      const s = document.createElement("div");
+      s.className = cls;
+      s.textContent = text;
+      d.appendChild(s);
+    }
+    host.appendChild(d);
+  }
+}
+
+function renderPriceCard() {
+  const bars = state.bars;
+  el("price-title").textContent = `${state.symbol} — daily close`;
+  const meta = state.symbols.find((s) => s.symbol === state.symbol);
+  el("price-note").textContent = bars.length
+    ? `${fmtInt(bars.length)} trading days · ${fmtDate(bars[0].date)} → ${fmtDate(bars[bars.length - 1].date)}${meta ? " · " + meta.sector : ""}`
+    : "No bars in this window.";
+
+  if (bars.length) {
+    const last = bars[bars.length - 1].close;
+    const first = bars[0].close;
+    const pct = ((last / first) - 1) * 100;
+    el("hero-price").textContent = fmtUSD(last);
+    const delta = el("hero-delta");
+    delta.textContent = "";
+    const strong = document.createElement("strong");
+    strong.textContent = fmtPct(pct);
+    strong.style.color = pct >= 0 ? "var(--good)" : "var(--neg)";
+    delta.append(strong, document.createTextNode(` over ${state.months} months`));
+  }
+
+  drawPrice(el("price-fig"), bars);
+  drawVolume(el("volume-fig"), bars);
+  drawTable(el("bars-table"), [
+    { label: "Date", get: (b) => fmtDate(b.date) },
+    { label: "Open", get: (b) => fmtUSD(b.open) },
+    { label: "High", get: (b) => fmtUSD(b.high) },
+    { label: "Low", get: (b) => fmtUSD(b.low) },
+    { label: "Close", get: (b) => fmtUSD(b.close) },
+    { label: "Volume", get: (b) => (b.volume == null ? "—" : fmtInt(b.volume)) },
+  ], [...bars].reverse());
+}
+
+function renderReturnsCard() {
+  drawReturns(el("returns-fig"), state.symbols);
+  const cov = state.symbols[0];
+  el("returns-note").textContent = cov
+    ? `First close to last close, per instrument · ${state.months}-month window`
+    : "No data.";
+  drawTable(el("returns-table"), [
+    { label: "Symbol", get: (r) => r.symbol },
+    { label: "Sector", get: (r) => r.sector },
+    { label: "Bars", get: (r) => fmtInt(r.bars) },
+    { label: "First close", get: (r) => fmtUSD(r.first_close) },
+    { label: "Last close", get: (r) => fmtUSD(r.last_close) },
+    { label: "Return", get: (r) => fmtPct(r.pct_change) },
+  ], [...state.symbols].sort((a, b) => b.pct_change - a.pct_change));
+}
+
+/* ── data loading ───────────────────────────────────────────────── */
+async function getJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} — ${url}`);
+  return res.json();
+}
+
+function setStale(on) {
+  for (const id of ["price-fig", "volume-fig", "returns-fig", "tiles"]) {
+    el(id).classList.toggle("stale", on);
+  }
+}
+
+async function load({ keepSymbol = true } = {}) {
+  setStale(true);
+  try {
+    const m = state.months;
+    const [cov, syms] = await Promise.all([
+      getJSON(`/api/coverage?months=${m}`),
+      getJSON(`/api/symbols?months=${m}`),
+    ]);
+    state.symbols = syms;
+
+    if (!syms.length) {
+      el("tiles").textContent = "";
+      showEmpty();
+      return;
+    }
+
+    const sel = el("symbol");
+    const want = keepSymbol && state.symbol ? state.symbol : syms[0].symbol;
+    state.symbol = syms.some((s) => s.symbol === want) ? want : syms[0].symbol;
+    sel.textContent = "";
+    for (const s of syms) {
+      const o = document.createElement("option");
+      o.value = s.symbol;
+      o.textContent = `${s.symbol} — ${s.sector}`;
+      if (s.symbol === state.symbol) o.selected = true;
+      sel.appendChild(o);
+    }
+
+    const data = await getJSON(`/api/bars/${encodeURIComponent(state.symbol)}?months=${m}`);
+    state.bars = data.bars;
+
+    renderTiles(cov);
+    renderPriceCard();
+    renderReturnsCard();
+  } catch (err) {
+    showError(err);
+  } finally {
+    setStale(false);
+  }
+}
+
+function showEmpty() {
+  const p = document.createElement("div");
+  p.className = "msg";
+  p.textContent = "No bars in this window. Run the ingestion script first: ";
+  const c = document.createElement("code");
+  c.textContent = "python backend/scripts/ingest_prices.py";
+  p.appendChild(c);
+  el("price-fig").textContent = "";
+  el("price-fig").appendChild(p);
+}
+
+function showError(err) {
+  const p = document.createElement("div");
+  p.className = "msg";
+  p.textContent = "Could not load data: " + err.message;
+  el("price-fig").textContent = "";
+  el("price-fig").appendChild(p);
+  console.error(err);
+}
+
+/* ── wiring ─────────────────────────────────────────────────────── */
+const host = el("presets");
+for (const p of PRESETS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = p.label;
+  b.setAttribute("aria-pressed", String(p.months === state.months));
+  b.addEventListener("click", () => {
+    state.months = p.months;
+    for (const other of host.children) other.setAttribute("aria-pressed", String(other === b));
+    load();
+  });
+  host.appendChild(b);
+}
+
+el("symbol").addEventListener("change", async (e) => {
+  state.symbol = e.target.value;
+  setStale(true);
+  try {
+    const data = await getJSON(`/api/bars/${encodeURIComponent(state.symbol)}?months=${state.months}`);
+    state.bars = data.bars;
+    renderPriceCard();
+  } catch (err) {
+    showError(err);
+  } finally {
+    setStale(false);
+  }
+});
+
+// SVG is rendered at real pixel dimensions rather than scaled by viewBox,
+// so stroke widths stay 2px at every container size — which means a resize
+// needs a re-render.
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (!state.bars.length) return;
+    drawPrice(el("price-fig"), state.bars);
+    drawVolume(el("volume-fig"), state.bars);
+    drawReturns(el("returns-fig"), state.symbols);
+  }, 140);
+});
+
+load({ keepSymbol: false });
+</script>
+</body>
+</html>
