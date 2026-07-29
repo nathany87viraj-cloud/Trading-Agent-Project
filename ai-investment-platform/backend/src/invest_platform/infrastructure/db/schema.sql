@@ -30,7 +30,7 @@
 --
 --   hypertable      -> (nothing)
 --       TimescaleDB's hypertable is a Postgres extension for fast
---       time-range queries on huge tables. At 20 stocks x 2 years x daily
+--       time-range queries on huge tables. At 20 stocks x 23 months x daily
 --       bars (~10,000 rows), a plain SQLite table with an index answers
 --       any query instantly. We add that index below and move on.
 --

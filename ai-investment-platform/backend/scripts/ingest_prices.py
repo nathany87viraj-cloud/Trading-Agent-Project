@@ -1,5 +1,5 @@
 """
-Ingest 2 years of daily bars for the Phase 0 universe (20 large-cap US
+Ingest 23 months of daily bars for the Phase 0 universe (20 large-cap US
 stocks) from yfinance into SQLite.
 
 Idempotent by design:
@@ -28,7 +28,7 @@ from invest_platform.infrastructure.db.session import get_connection
 from invest_platform.infrastructure.market_data.yfinance_adapter import Bar, fetch_daily_bars
 
 SOURCE = "yfinance"
-PERIOD = "2y"
+MONTHS = 23
 
 
 def upsert_instrument(conn: sqlite3.Connection, symbol: str, exchange: str, sector: str) -> str:
@@ -93,7 +93,7 @@ def main() -> None:
         for symbol, exchange, sector in PHASE0_UNIVERSE:
             print(f"Fetching {symbol:6s} ...", end=" ", flush=True)
             instrument_id = upsert_instrument(conn, symbol, exchange, sector)
-            bars = fetch_daily_bars(symbol, period=PERIOD)
+            bars = fetch_daily_bars(symbol, months=MONTHS)
             n = upsert_bars(conn, instrument_id, bars)
             conn.commit()
             total_bars += n

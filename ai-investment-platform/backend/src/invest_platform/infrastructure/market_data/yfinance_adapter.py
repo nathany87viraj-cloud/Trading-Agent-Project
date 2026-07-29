@@ -13,6 +13,7 @@ behind it.
 """
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import TypedDict
 
 import pandas as pd
@@ -29,20 +30,58 @@ class Bar(TypedDict):
     volume: int | None
 
 
-def fetch_daily_bars(symbol: str, period: str = "2y") -> list[Bar]:
+def fetch_daily_bars(symbol: str, months: int = 23) -> list[Bar]:
     """
-    Pull `period` worth of daily OHLCV bars for `symbol` from Yahoo Finance.
+    Pull the last `months` months of daily OHLCV bars for `symbol` from
+    Yahoo Finance.
+
+    Takes a month count rather than yfinance's `period` string because that
+    string only accepts a fixed menu of values ("1mo", "3mo", "6mo", "1y",
+    "2y", ...) -- an arbitrary window like 23 months has to be expressed as
+    an explicit start/end date range. Keeping the interface a plain integer
+    also keeps this provider's vocabulary out of the callers, same reason
+    the return type is a list of dicts rather than a DataFrame.
 
     Returns a plain list of dicts -- no pandas DataFrame leaks past this
     function -- so every caller (the ingestion script, tests, a future
     repository class) deals with one simple, stable shape regardless of
     what yfinance's return type looks like this month.
     """
+    if months < 1:
+        raise ValueError(f"months must be >= 1, got {months}")
+
+    today = date.today()
+    start = _months_before(today, months)
+    # yfinance treats `end` as exclusive, so ask for tomorrow to include
+    # today's session (which _dataframe_to_bars drops anyway until it has
+    # settled and has a real close).
+    end = today + timedelta(days=1)
+
     ticker = yf.Ticker(symbol)
     # auto_adjust=False keeps Close and Adj Close as two separate columns,
     # matching the schema's two separate columns (close, adj_close).
-    df = ticker.history(period=period, interval="1d", auto_adjust=False)
+    df = ticker.history(
+        start=start.isoformat(),
+        end=end.isoformat(),
+        interval="1d",
+        auto_adjust=False,
+    )
     return _dataframe_to_bars(df)
+
+
+def _months_before(anchor: date, months: int) -> date:
+    """
+    `anchor` shifted back by whole calendar months, clamped to the target
+    month's last day (so 23 months before 2026-07-31 is 2024-08-31, and 1
+    month before 2026-03-31 is 2026-02-28 rather than an invalid date).
+    """
+    total = (anchor.year * 12 + anchor.month - 1) - months
+    year, month = divmod(total, 12)
+    month += 1
+    # Day 1 of the following month, minus a day, is the last day of `month`.
+    next_month_first = date(year + month // 12, month % 12 + 1, 1)
+    last_day = (next_month_first - timedelta(days=1)).day
+    return date(year, month, min(anchor.day, last_day))
 
 
 # Required by schema.sql: these four columns are NOT NULL.

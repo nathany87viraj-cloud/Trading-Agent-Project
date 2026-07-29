@@ -3,8 +3,8 @@
 Phase 0, Phase 1 (M1, "domain core"), and Phase 2 (M3, "portfolio, risk,
 execution") of the platform described in `ARCHITECTURE.md` (project
 knowledge). Phase 0's scope was a Python environment, a project skeleton,
-a SQLite schema for instruments and price bars, and a script that pulls 2
-years of daily bars for 20 large-cap US stocks from Yahoo Finance. Phase 1
+a SQLite schema for instruments and price bars, and a script that pulls 23
+months of daily bars for 20 large-cap US stocks from Yahoo Finance. Phase 1
 added the pure domain layer: enums, `Money`/`Weight`/`Bps`/`Ticker` value
 objects, `MarketContext` (with a look-ahead-bias guard built in), and
 `AgentRecommendation`. Phase 2 adds `Position`/`Order`/`Portfolio`, the
@@ -142,7 +142,7 @@ What this does, for each of the 20 stocks in
 `backend/src/invest_platform/config/universe.py`:
 
 1. Looks up (or creates) its row in `instruments`.
-2. Calls `yfinance` for 2 years of daily bars.
+2. Calls `yfinance` for 23 months of daily bars.
 3. Writes those bars into `price_bars`.
 
 It prints progress as it goes and takes maybe 30–60 seconds total (20
@@ -163,8 +163,8 @@ python backend/scripts/query_examples.py
 
 Prints a row count and date range per stock, then the last 5 daily bars
 for AAPL pulled into a pandas DataFrame. This is the "done" bar from the
-brief — if this runs and shows ~500 trading days per stock (2 years ≈
-504 trading days), Phase 0 is complete.
+brief — if this runs and shows ~480 trading days per stock (23 months ≈
+483 trading days), Phase 0 is complete.
 
 You can also poke at the database directly:
 

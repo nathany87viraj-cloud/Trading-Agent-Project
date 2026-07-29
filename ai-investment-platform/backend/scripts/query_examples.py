@@ -1,7 +1,7 @@
 """
 Example queries against the Phase 0 database.
 
-This is the "done when" check from the brief: pull 2 years of daily bars
+This is the "done when" check from the brief: pull 23 months of daily bars
 and query them. Run this after init_db.py and ingest_prices.py.
 
 Usage (from the repo root, with the venv active):
