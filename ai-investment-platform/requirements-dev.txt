@@ -1,0 +1,6 @@
+# Installs the backend package's normal dependencies (yfinance, pandas)
+# plus its "dev" extra (pytest) -- see backend/pyproject.toml's
+# [project.optional-dependencies]. Use this instead of requirements.txt
+# when you want to run the test suite (backend/tests/); running the
+# ingestion scripts (Phase 0) never needs it.
+-e ./backend[dev]

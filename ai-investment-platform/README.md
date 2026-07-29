@@ -1,0 +1,267 @@
+# AI Investment Platform — Phase 0 + Phase 1 + Phase 2
+
+Phase 0, Phase 1 (M1, "domain core"), and Phase 2 (M3, "portfolio, risk,
+execution") of the platform described in `ARCHITECTURE.md` (project
+knowledge). Phase 0's scope was a Python environment, a project skeleton,
+a SQLite schema for instruments and price bars, and a script that pulls 2
+years of daily bars for 20 large-cap US stocks from Yahoo Finance. Phase 1
+added the pure domain layer: enums, `Money`/`Weight`/`Bps`/`Ticker` value
+objects, `MarketContext` (with a look-ahead-bias guard built in), and
+`AgentRecommendation`. Phase 2 adds `Position`/`Order`/`Portfolio`, the
+eight deterministic risk rules with veto power, and a paper broker that
+simulates fills. Still nothing that talks to an LLM, a database, or a real
+broker — that's all later phases; see `docs/PHASE2_NOTES.md` for exactly
+where the line is drawn.
+
+This README explains each step and *why*, since it's meant to be run by
+someone new to this kind of project.
+
+## 1. Set up the Python environment
+
+**Why a virtual environment (venv) at all?** Every Python project on your
+machine shares one system-wide collection of installed packages by
+default. If project A needs `pandas==2.0` and project B needs
+`pandas==1.5`, installing one breaks the other. A venv is a private,
+throwaway copy of Python + its packages, scoped to just this folder — so
+this project's dependencies never collide with anything else on your
+machine, and you can delete the whole thing without touching your system
+Python.
+
+From the repo root (`ai-investment-platform/`):
+
+```bash
+# Check your Python version first — this needs 3.10 or newer.
+python3 --version
+
+# Create the venv (a new folder called .venv, gitignored)
+python3 -m venv .venv
+
+# Activate it — your prompt should now show (.venv)
+source .venv/bin/activate      # macOS/Linux
+# .venv\Scripts\activate       # Windows
+
+# Install this project's dependencies
+pip install -r requirements.txt
+```
+
+That last command does two things: it installs `backend/` itself as an
+**editable package** (so `import invest_platform` works from anywhere),
+and it pulls in the two things that package depends on — `yfinance` (talks
+to Yahoo Finance) and `pandas` (used for the query examples).
+
+You'll need to run `source .venv/bin/activate` again in any new terminal
+tab before running these scripts.
+
+## 2. The project skeleton
+
+```
+ai-investment-platform/
+├── README.md
+├── requirements.txt
+├── requirements-dev.txt        adds pytest (backend's "dev" extra)
+├── docs/
+│   ├── PHASE0_NOTES.md          how Phase 0 maps to (and differs from) ARCHITECTURE.md
+│   ├── PHASE1_NOTES.md          same, for Phase 1 (domain core)
+│   └── PHASE2_NOTES.md          same, for Phase 2 (portfolio, risk, execution)
+└── backend/
+    ├── pyproject.toml           package metadata + dependencies
+    ├── data/                    platform.db lands here (gitignored)
+    ├── scripts/                 the 3 commands you actually run
+    │   ├── init_db.py
+    │   ├── ingest_prices.py
+    │   └── query_examples.py
+    ├── tests/unit/{domain,services}/   pytest suite (zero I/O, no fixtures)
+    └── src/invest_platform/
+        ├── config/              settings.py (where's the DB?), universe.py (which 20 stocks?)
+        ├── domain/
+        │   ├── enums.py         Direction, RecommendationStatus, OrderSide, RiskVerdict, ...
+        │   ├── value_objects.py Money, Weight, Bps, Ticker
+        │   ├── models/          Instrument, MarketContext, AgentRecommendation,
+        │   │                    Position, Order, Fill, Portfolio
+        │   └── risk/            rules.py (the 8 default limits), gate.py (RiskGate)
+        ├── services/
+        │   └── execution_service.py   the paper broker
+        └── infrastructure/
+            ├── db/              schema.sql + a connection helper
+            └── market_data/     the yfinance adapter
+```
+
+This mirrors ARCHITECTURE.md section 4's `backend/src/platform/` layout —
+`config/`, `domain/`, `infrastructure/` are real names from that doc, with
+one renamed package (`platform` → `invest_platform`; see
+`docs/PHASE0_NOTES.md` for why — short version: `platform` collides with a
+Python standard library module and I hit that bug directly while building
+this). Folders like `agents/`, `services/`, `api/` don't exist yet because
+Phase 0 has nothing for them to do.
+
+**Why split `domain/` from `infrastructure/`?** `domain/models/instrument.py`
+describes *what an instrument is* with a plain Python `dataclass` — no
+database, no network, nothing that can fail or need mocking. Everything
+that touches the outside world (SQLite, Yahoo Finance) lives in
+`infrastructure/`. This split is ARCHITECTURE.md's one non-negotiable
+rule, and the payoff shows up later: you can unit-test business logic in
+milliseconds with zero setup, and swapping SQLite for Postgres someday
+only touches `infrastructure/`.
+
+## 3. The database schema
+
+`backend/src/invest_platform/infrastructure/db/schema.sql` — two tables:
+
+**`instruments`** — one row per stock (symbol, exchange, sector, etc.).
+
+**`price_bars`** — one row per (stock, day): open/high/low/close/volume.
+Primary key is `(instrument_id, interval, ts)`, so a given stock can only
+have one row per day per interval — re-ingesting the same day updates that
+row instead of duplicating it.
+
+This is a trimmed, SQLite-flavored version of the schema in
+ARCHITECTURE.md section 7.1 (which targets PostgreSQL + TimescaleDB). The
+schema.sql file has a comment block at the top walking through exactly
+what changed and why — worth a read since it explains a genuine tradeoff:
+SQLite has no fixed-point decimal type, so prices are stored as `REAL`
+(floating point) for now. That's fine for looking at charts; it stops
+being fine the moment real money math depends on it, which is exactly why
+the production schema uses Postgres's exact `NUMERIC` type instead.
+
+Create the database:
+
+```bash
+python backend/scripts/init_db.py
+```
+
+This reads `schema.sql` and runs it against a new file at
+`backend/data/platform.db`. Safe to run more than once.
+
+## 4. Pull the data
+
+```bash
+python backend/scripts/ingest_prices.py
+```
+
+What this does, for each of the 20 stocks in
+`backend/src/invest_platform/config/universe.py`:
+
+1. Looks up (or creates) its row in `instruments`.
+2. Calls `yfinance` for 2 years of daily bars.
+3. Writes those bars into `price_bars`.
+
+It prints progress as it goes and takes maybe 30–60 seconds total (20
+separate calls to Yahoo Finance). It's safe to re-run any time — same
+logic as above, rows get updated in place rather than duplicated, so
+re-running tomorrow will just add the new day.
+
+**The 20 stocks:** AAPL, MSFT, GOOGL, AMZN, NVDA, META, TSLA, BRK-B, JPM,
+V, JNJ, UNH, LLY, HD, PG, MA, XOM, AVGO, MRK, ORCL — a mix of large,
+liquid US names across several sectors, matching ARCHITECTURE.md section
+9's suggested Phase 0 universe.
+
+## 5. Query it
+
+```bash
+python backend/scripts/query_examples.py
+```
+
+Prints a row count and date range per stock, then the last 5 daily bars
+for AAPL pulled into a pandas DataFrame. This is the "done" bar from the
+brief — if this runs and shows ~500 trading days per stock (2 years ≈
+504 trading days), Phase 0 is complete.
+
+You can also poke at the database directly:
+
+```bash
+sqlite3 backend/data/platform.db "SELECT symbol, COUNT(*) FROM price_bars p JOIN instruments i ON i.id = p.instrument_id GROUP BY symbol;"
+```
+
+or open it in any SQLite GUI (e.g. [DB Browser for SQLite](https://sqlitebrowser.org/)).
+
+## A note on how this was tested
+
+I don't have network access to Yahoo Finance or PyPI from where I built
+this, so I couldn't run `ingest_prices.py` against the real API myself.
+Instead I verified every other piece end-to-end — schema creation,
+instrument upserts, bar upserts (including that re-running doesn't create
+duplicates), and all the queries in `query_examples.py` — using
+realistic fake data shaped exactly like what `yfinance` returns (same
+columns, same tz-aware timestamp index). That covers everything except
+"does the real Yahoo Finance API respond the way I assumed" — you'll find
+out the first time you run `ingest_prices.py`. If a symbol fails or the
+response shape has changed, the traceback will point at
+`yfinance_adapter.py`, and that's the one file worth double-checking.
+
+## 6. Phase 1 — the domain core
+
+`backend/src/invest_platform/domain/` now has four pieces beyond
+`models/instrument.py`, matching ARCHITECTURE.md section 4's target
+layout and M1's exit criteria (section 8):
+
+- **`enums.py`** — `Direction`, `RecommendationStatus`, `AgentFamily`,
+  `RiskProfile`, `ExecutionMode`, `CycleStatus`. Pure vocabulary.
+- **`value_objects.py`** — `Money`, `Weight`, `Bps`, `Ticker`. Each is
+  immutable and self-validating; `Money` and `Weight` refuse to be built
+  from a `float` (ARCHITECTURE.md 3.3's "not a trade-off" rule on money),
+  and `Money` refuses to combine mismatched currencies.
+- **`models/market_context.py`** — `MarketContext`, the point-in-time
+  bundle every agent will read from in a later phase. Its `__post_init__`
+  actively rejects any price bar, news item, or fundamentals figure whose
+  knowledge time is after `as_of` — a runtime guard for ARCHITECTURE.md
+  section 1.4's look-ahead-bias rule, not just a convention.
+- **`models/recommendation.py`** — `AgentRecommendation`, the one shape
+  every agent (quant or LLM) will produce. Enforces the "views, not
+  orders" rule (section 1.2: `direction` + `target_weight`, never a raw
+  action) and the "abstain, don't crash the cycle" rule (section 5.2: an
+  `OK` recommendation must carry a complete view, anything else must
+  carry none of it).
+
+All four are zero-I/O, standard-library-only Python — no database, no
+network, nothing to mock. Run the test suite:
+
+```bash
+pip install -r requirements-dev.txt
+pytest backend/tests/unit/domain/ -v
+```
+
+`docs/PHASE1_NOTES.md` has the full rationale and a note on how this was
+verified given this environment's own network restrictions.
+
+## 7. Phase 2 — portfolio, risk, execution
+
+Three more pieces, matching M3's exit criteria (ARCHITECTURE.md section 8):
+
+- **`domain/models/position.py`, `order.py`, `portfolio.py`** —
+  `Position` (signed quantity, average cost), `Order`/`Fill` (the
+  unambiguous BUY/SELL/SELL_SHORT/BUY_TO_COVER vocabulary `Direction`
+  deliberately can't express), and `Portfolio` (cash + positions, with
+  NAV/exposure math that takes a price map rather than fetching one).
+- **`domain/risk/rules.py` + `gate.py`** — the eight default risk rules
+  from section 5.5's table (max single position, sector concentration,
+  gross/net exposure, short book, liquidity, drawdown circuit breaker,
+  turnover cap) and `RiskGate`, which evaluates the *resulting* book
+  against all eight and clips or halts as needed. Deterministic, no LLM
+  input path — see `docs/PHASE2_NOTES.md` for the two real ordering bugs
+  this caught during testing and how they were fixed.
+- **`services/execution_service.py`** — a paper broker:
+  `execute_target_weights()` diffs a target book against the current one,
+  resolves the sell-vs-short ambiguity, and models fills with slippage
+  and commission. Returns a new `Portfolio`; nothing is persisted yet.
+
+Run the full test suite (domain + services):
+
+```bash
+pip install -r requirements-dev.txt
+pytest backend/tests/unit/ -v
+```
+
+`docs/PHASE2_NOTES.md` has the full rationale, including a worked example
+proving NAV reconciles to the cent under both zero-cost and realistic
+slippage/commission scenarios.
+
+## What's next
+
+Not in this chat's scope, but the natural follow-ups per
+`docs/PHASE2_NOTES.md`: `CycleOrchestrator` (M4) — the state machine that
+would actually call `RiskGate.evaluate()` then `execute_target_weights()`
+in sequence — the first quant agent (`agents/quant/momentum.py`, M5,
+which can now produce a real `AgentRecommendation` for the risk gate and
+broker to act on), the point-in-time-gated `fundamentals` table
+(carried over since `docs/PHASE0_NOTES.md`), and persisting
+`Portfolio`/`Order`/`Fill` to the database instead of operating in memory.

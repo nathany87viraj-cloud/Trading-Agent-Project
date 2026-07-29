@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-investment-platform-backend"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "yfinance>=0.2.40",
+    "pandas>=2.0",
+]
+
+# Phase 1 (M1, domain core) adds pytest as a dev-only dependency -- the
+# domain/ layer now has real validation logic (value objects, MarketContext's
+# look-ahead guard, AgentRecommendation's OK-vs-abstained rules) worth
+# testing, and it's zero-I/O, so tests run in milliseconds with no fixtures.
+# `pip install -e './backend[dev]'` pulls this in; plain
+# `pip install -r requirements.txt` (Phase 0's flow) does not, so running
+# the app never requires a test runner.
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+# Tells setuptools the actual Python packages live under src/, not at the
+# backend/ root. This is the standard "src layout."
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

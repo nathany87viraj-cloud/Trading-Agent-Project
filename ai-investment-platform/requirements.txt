@@ -1,0 +1,6 @@
+# Installs the backend package itself (editable) plus everything it
+# declares as a dependency in backend/pyproject.toml (yfinance, pandas).
+#
+# "Editable" means changes to backend/src/ take effect immediately without
+# reinstalling -- normal for a package you're actively developing.
+-e ./backend

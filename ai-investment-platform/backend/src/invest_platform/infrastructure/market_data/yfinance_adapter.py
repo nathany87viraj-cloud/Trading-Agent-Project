@@ -1,0 +1,82 @@
+"""
+yfinance market data adapter.
+
+ARCHITECTURE.md (section 3.3 and section 9 decision 4) is blunt about
+yfinance: it's fine for prototyping, but it has no point-in-time
+fundamentals, so it can never back an honest backtest of anything beyond
+raw price history. That's exactly why Phase 0 asks it for OHLCV price bars
+and nothing else, and why that request lives behind this one narrow
+function. A future `polygon_adapter.py` or `sharadar_adapter.py` can
+implement the same shape, and nothing above this file -- the ingestion
+script, eventually a repository class -- needs to know which provider is
+behind it.
+"""
+from __future__ import annotations
+
+from typing import TypedDict
+
+import pandas as pd
+import yfinance as yf
+
+
+class Bar(TypedDict):
+    ts: str  # ISO-8601, UTC
+    open: float
+    high: float
+    low: float
+    close: float
+    adj_close: float | None
+    volume: int | None
+
+
+def fetch_daily_bars(symbol: str, period: str = "2y") -> list[Bar]:
+    """
+    Pull `period` worth of daily OHLCV bars for `symbol` from Yahoo Finance.
+
+    Returns a plain list of dicts -- no pandas DataFrame leaks past this
+    function -- so every caller (the ingestion script, tests, a future
+    repository class) deals with one simple, stable shape regardless of
+    what yfinance's return type looks like this month.
+    """
+    ticker = yf.Ticker(symbol)
+    # auto_adjust=False keeps Close and Adj Close as two separate columns,
+    # matching the schema's two separate columns (close, adj_close).
+    df = ticker.history(period=period, interval="1d", auto_adjust=False)
+    return _dataframe_to_bars(df)
+
+
+# Required by schema.sql: these four columns are NOT NULL.
+_REQUIRED = ("Open", "High", "Low", "Close")
+
+
+def _dataframe_to_bars(df: pd.DataFrame) -> list[Bar]:
+    bars: list[Bar] = []
+    for ts, row in df.iterrows():
+        # Yahoo returns a row for the session in progress (and, in practice,
+        # for the most recent session before it settles) with OHL and Volume
+        # populated but Close/Adj Close still NaN. float(NaN) lands in SQLite
+        # as NULL and trips price_bars.close NOT NULL, so drop those rows --
+        # a bar with no close isn't a bar yet. Re-running once it settles
+        # picks it up, since ingestion upserts on (instrument, interval, ts).
+        if any(pd.isna(row[col]) for col in _REQUIRED):
+            continue
+
+        # yfinance's index is a tz-aware pandas Timestamp (exchange-local
+        # time). Normalize to UTC so every bar in the database uses one
+        # consistent timezone convention, matching schema.sql's TEXT
+        # timestamp columns.
+        ts_utc = ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
+        volume = row.get("Volume")
+        adj_close = row.get("Adj Close")
+        bars.append(
+            Bar(
+                ts=ts_utc.isoformat(),
+                open=float(row["Open"]),
+                high=float(row["High"]),
+                low=float(row["Low"]),
+                close=float(row["Close"]),
+                adj_close=float(adj_close) if pd.notna(adj_close) else None,
+                volume=int(volume) if pd.notna(volume) else None,
+            )
+        )
+    return bars
