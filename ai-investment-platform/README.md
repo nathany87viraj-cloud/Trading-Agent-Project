@@ -70,9 +70,13 @@ ai-investment-platform/
     │   ├── init_db.py
     │   ├── ingest_prices.py
     │   └── query_examples.py
-    ├── tests/unit/{domain,services}/   pytest suite (zero I/O, no fixtures)
+    ├── tests/
+    │   ├── unit/{domain,services,utils}/  pytest suite (zero I/O, no fixtures)
+    │   └── integration/db/                real SQLite (:memory:), for the SQL itself
     └── src/invest_platform/
         ├── config/              settings.py (where's the DB?), universe.py (which 20 stocks?)
+        ├── utils/dates.py       months_before() — shared by ingest + the read queries
+        ├── api/                 FastAPI app + the dashboard's static/index.html
         ├── domain/
         │   ├── enums.py         Direction, RecommendationStatus, OrderSide, RiskVerdict, ...
         │   ├── value_objects.py Money, Weight, Bps, Ticker
@@ -82,7 +86,7 @@ ai-investment-platform/
         ├── services/
         │   └── execution_service.py   the paper broker
         └── infrastructure/
-            ├── db/              schema.sql + a connection helper
+            ├── db/              schema.sql, a connection helper, read queries
             └── market_data/     the yfinance adapter
 ```
 
@@ -173,6 +177,56 @@ sqlite3 backend/data/platform.db "SELECT symbol, COUNT(*) FROM price_bars p JOIN
 ```
 
 or open it in any SQLite GUI (e.g. [DB Browser for SQLite](https://sqlitebrowser.org/)).
+
+## 5b. Look at it — the local dashboard
+
+```bash
+uvicorn invest_platform.api.main:app --reload --port 8000
+```
+
+Then open **http://localhost:8000**.
+
+The page is a read-only view of whatever is in `platform.db`: coverage tiles
+(instruments, bar count, window start, latest settled session), a daily
+close chart for one instrument with a snapping crosshair, its volume in a
+panel underneath, and a ranked return-across-the-window bar chart for all 20
+names. The window presets (1M / 3M / 6M / 1Y / 23M) rescope every chart and
+both tables at once, so the numbers on screen always agree with each other.
+
+A few deliberate choices worth knowing about:
+
+- **Volume gets its own panel rather than a second y-axis on the price
+  chart.** Price and volume have unrelated scales; overlaying them on twin
+  axes invites you to read crossings that don't mean anything.
+- **Every chart has a "Table view" underneath it.** The tooltips are a
+  convenience, not the only way to reach a number — which also keeps the
+  page usable for anyone not hovering a mouse over it.
+- **The API filters by window rather than the database being trimmed.**
+  `platform.db` still holds the older bars from earlier 2-year pulls;
+  `ts >= ?` on the query side means the dashboard shows exactly the 23-month
+  window without anything being deleted. Re-running `ingest_prices.py` is
+  always additive.
+
+The three endpoints behind it are plain JSON, so they're worth poking at
+directly (and are the contract a real frontend would consume later):
+
+```bash
+curl -s "http://localhost:8000/api/coverage?months=23"
+```
+
+`/api/coverage`, `/api/symbols`, and `/api/bars/{symbol}` all accept
+`?months=N`. FastAPI also serves its own docs at
+http://localhost:8000/docs.
+
+**Where this sits architecturally:** `docs/PHASE0_NOTES.md` names a Next.js
+dashboard as the eventual frontend, and this isn't that — it's one
+self-contained HTML file with hand-written SVG, served as a static asset.
+The reason to start here is that the dashboard's whole job right now is
+"prove the ingested data is real and look at it," which needs no build step
+and no second process. `backend/src/invest_platform/api/main.py` stays a
+thin translator: the SQL lives in
+`infrastructure/db/queries.py`, so the same functions serve the page today
+and a `CycleOrchestrator` later.
 
 ## A note on how this was tested
 

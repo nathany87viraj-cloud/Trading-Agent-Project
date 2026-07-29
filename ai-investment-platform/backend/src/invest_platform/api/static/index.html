@@ -435,13 +435,26 @@ function drawReturns(fig, rows) {
   const H = M.top + sorted.length * rowH + M.bottom;
   const iw = W - M.left - M.right;
 
-  const span = Math.max(...sorted.map((r) => Math.abs(r.pct_change)), 1) * 1.18;
-  const zero = M.left + iw / 2;
-  const X = (v) => zero + (v / span) * (iw / 2);
+  // The zero line sits where the data puts it, not at the midpoint. Pinning
+  // it to the centre would waste half the width whenever the window is
+  // mostly up (or mostly down) and visually imply a symmetric range that
+  // isn't there. Each arm gets width in proportion to its own extent, plus
+  // headroom for the direct value labels.
+  const pcts = sorted.map((r) => r.pct_change);
+  const posMax = Math.max(0, ...pcts);
+  const negMax = Math.max(0, ...pcts.map((v) => -v));
+  const total = (posMax + negMax) || 1;
+  // Reserve ~62px per populated arm so a value label never runs off the edge.
+  const labelRoom = (posMax > 0 ? 62 : 0) + (negMax > 0 ? 62 : 0);
+  const plot = Math.max(80, iw - labelRoom);
+  const scale = plot / total;
+  const zero = M.left + (negMax > 0 ? negMax * scale + 62 : 0);
+  const X = (v) => zero + v * scale;
 
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
 
-  for (const t of niceTicks(-span, span, 6)) {
+  for (const t of niceTicks(-negMax, posMax, 6)) {
+    if (t < -negMax || t > posMax) continue;
     svg.appendChild(svgEl("line", { class: "tick-line", x1: X(t), x2: X(t), y1: M.top, y2: M.top + sorted.length * rowH }));
     const lab = svgEl("text", { x: X(t), y: H - 6, "text-anchor": "middle" });
     lab.textContent = (t > 0 ? "+" : "") + t.toFixed(0) + "%";
@@ -607,6 +620,10 @@ async function getJSON(url) {
 }
 
 function setStale(on) {
+  // A tooltip left over from the previous render would sit there describing
+  // a date that is no longer plotted -- worse than no tooltip. Its owning
+  // mark is about to be replaced, so no pointerleave will ever fire for it.
+  if (on) hideTip();
   for (const id of ["price-fig", "volume-fig", "returns-fig", "tiles"]) {
     el(id).classList.toggle("stale", on);
   }
@@ -710,6 +727,7 @@ window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     if (!state.bars.length) return;
+    hideTip();
     drawPrice(el("price-fig"), state.bars);
     drawVolume(el("volume-fig"), state.bars);
     drawReturns(el("returns-fig"), state.symbols);

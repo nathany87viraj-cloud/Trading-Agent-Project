@@ -15,8 +15,10 @@ a chart query can never corrupt the database.
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, TypedDict
+
+from invest_platform.utils.dates import months_before
 
 
 class SymbolSummary(TypedDict):
@@ -39,15 +41,11 @@ def _window_start(months: int) -> str:
 
     String comparison is exact here because every ts is stored as a
     normalized ISO-8601 UTC string (see yfinance_adapter), so lexical order
-    and chronological order are the same thing.
+    and chronological order are the same thing. Shares `months_before` with
+    the ingestion path so the window the dashboard filters on can't drift
+    from the window that was fetched.
     """
-    today = date.today()
-    total = (today.year * 12 + today.month - 1) - months
-    year, month = divmod(total, 12)
-    month += 1
-    next_month_first = date(year + month // 12, month % 12 + 1, 1)
-    last_day = (next_month_first - timedelta(days=1)).day
-    return date(year, month, min(today.day, last_day)).isoformat()
+    return months_before(date.today(), months).isoformat()
 
 
 def list_symbols(conn: sqlite3.Connection, months: int = 23) -> list[SymbolSummary]:
