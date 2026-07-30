@@ -500,6 +500,84 @@ leadership, FLAT for sector headwind).
 pytest backend/tests/ -q      # 235 tests
 ```
 
+## 9. Deploying the dashboard to Vercel
+
+The dashboard runs on Vercel as a single Python serverless function. Everything
+needed is committed: `api/index.py` (entrypoint), `vercel.json` (routing +
+env), and a read-only database snapshot.
+
+### The one constraint that shapes everything
+
+**Vercel's filesystem is read-only, and functions are ephemeral.** So the
+deployed dashboard reads a *snapshot* of the database baked into the
+deployment. It cannot ingest, and it cannot write. Two consequences:
+
+- **Code changes deploy automatically** — push to `main`, Vercel rebuilds.
+- **Data changes do not.** New price bars appear on the deployed site only when
+  you publish a new snapshot.
+
+This is a fit question, not a bug. Vercel is built for stateless request
+handling; a SQLite file that ingestion appends to daily is state. The read path
+happens to be pure, which is the only reason this works at all.
+
+### Publishing a data refresh
+
+```bash
+python backend/scripts/ingest_prices.py          # optional: fetch new bars
+python backend/scripts/ingest_fundamentals.py    # optional: fetch fundamentals + news
+python backend/scripts/snapshot_for_deploy.py    # build the snapshot
+git add backend/data/snapshot/platform.db && git commit -m "Refresh data" && git push
+```
+
+`snapshot_for_deploy.py` is a separate command on purpose. The working database
+stays untracked and changes constantly; the snapshot is the thing that becomes
+**public when pushed**, so publishing is an explicit act rather than a side
+effect of ingesting. The script uses `VACUUM INTO` rather than copying the file,
+because the live database runs in WAL mode and a plain copy can silently ship
+without its newest rows — then verifies row counts in the copy before declaring
+success.
+
+### Why the runtime dependencies were split
+
+`backend/pyproject.toml` moved `yfinance` and `pandas` into an `[ingest]` extra.
+Nothing in `api/`, `agents/`, `services/`, or `domain/` imports them — only the
+adapter and the ingest scripts do — and they add ~100MB to a bundle that has a
+size limit. Local ingestion needs `pip install -e './backend[ingest]'`.
+
+### Read-only database handling
+
+`settings.database_is_readonly()` auto-detects an unwritable data directory, and
+`get_connection()` then opens with `mode=ro` and skips the WAL pragma. Both
+matter on a serverless mount: WAL needs to write a `-shm` sidecar, and — the
+dangerous one — `sqlite3.connect()` on a missing path *creates an empty
+database*, so a mis-pointed `INVEST_DATA_DIR` would render a dashboard full of
+zeros with no error anywhere. `mode=ro` raises instead.
+
+### First-time setup
+
+1. Vercel → **Add New Project** → import the GitHub repo.
+2. Set **Root Directory** to `ai-investment-platform` (the repo root is one
+   level above it).
+3. Leave the build settings alone — `vercel.json` supplies the rest.
+4. Deploy.
+
+`vercel.json` sets `INVEST_DATA_DIR=data/snapshot` and `INVEST_DB_READONLY=1`,
+and `includeFiles` bundles `backend/src` and the snapshot into the function.
+
+### Verifying a deploy locally first
+
+This reproduces the deployed environment exactly — read-only filesystem,
+snapshot database, `api/index.py` entrypoint, no package install:
+
+```bash
+chmod -R a-w backend/data/snapshot
+INVEST_DATA_DIR=data/snapshot INVEST_DB_READONLY=1 PYTHONPATH=. \
+  .venv/bin/uvicorn api.index:app --port 8011
+```
+
+Remember `chmod -R u+w backend/data/snapshot` afterwards, or the next snapshot
+will fail.
+
 ## What's next
 
 Not in this chat's scope, but the natural follow-ups per

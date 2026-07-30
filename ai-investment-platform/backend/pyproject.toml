@@ -6,9 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "ai-investment-platform-backend"
 version = "0.1.0"
 requires-python = ">=3.10"
+# Runtime dependencies: what the dashboard needs to SERVE. Deliberately small.
+# yfinance and pandas are not here — nothing in the read path imports them, and
+# they are ~100MB installed, which matters the moment this is deployed to a
+# serverless host with a bundle-size limit.
 dependencies = [
-    "yfinance>=0.2.40",
-    "pandas>=2.0",
     # The dashboard API (invest_platform.api). FastAPI is the stack
     # ARCHITECTURE.md already names, and uvicorn is the server that runs it.
     "fastapi>=0.110",
@@ -23,6 +25,14 @@ dependencies = [
 # `pip install -r requirements.txt` (Phase 0's flow) does not, so running
 # the app never requires a test runner.
 [project.optional-dependencies]
+# Everything the INGESTION path needs. Split out from the runtime deps because
+# only backend/scripts/ingest_*.py and the yfinance adapter import these; the
+# API, the agents, and the whole test suite run without them. Install with
+# `pip install -e './backend[ingest]'` on a machine that fetches data.
+ingest = [
+    "yfinance>=0.2.40",
+    "pandas>=2.0",
+]
 dev = [
     "pytest>=8.0",
 ]
