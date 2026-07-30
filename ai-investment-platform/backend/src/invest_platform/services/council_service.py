@@ -25,6 +25,7 @@ from decimal import Decimal
 from typing import Any
 
 from invest_platform.agents.deterministic import LLM_MANDATE_KEYS, build_all
+from invest_platform.config import roster
 from invest_platform.config.universe import PHASE0_UNIVERSE
 from invest_platform.domain.enums import Direction, RecommendationStatus
 from invest_platform.domain.models.debate import DebateArgument
@@ -112,15 +113,55 @@ def _argument_to_dict(
     return row
 
 
+def _select(agent_keys: list[str] | None):
+    """
+    Resolve a requested subset to agents, in roster order.
+
+    Unknown keys raise rather than being ignored: a typo that silently drops an
+    agent would quietly change every aggregate below, and a council that ran 13
+    agents while you believed it ran 14 is worse than an error.
+    """
+    if agent_keys is None:
+        return _AGENTS
+
+    available = {a.key: a for a in _AGENTS}
+    unknown = [k for k in agent_keys if k not in available]
+    if unknown:
+        llm = [k for k in unknown if k in LLM_MANDATE_KEYS]
+        detail = f"unknown agent keys: {sorted(unknown)}"
+        if llm:
+            detail += f" ({sorted(llm)} need a language model and are not built yet)"
+        raise KeyError(detail)
+    if not agent_keys:
+        raise KeyError("no agents selected — pass at least one key, or omit the filter")
+
+    wanted = set(agent_keys)
+    # Roster order, not request order, so two callers asking for the same set
+    # get byte-identical output.
+    return tuple(a for a in _AGENTS if a.key in wanted)
+
+
 def run_council(
-    conn: sqlite3.Connection, symbol: str, as_of: datetime | None = None
+    conn: sqlite3.Connection,
+    symbol: str,
+    as_of: datetime | None = None,
+    agent_keys: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Every deterministic agent's view on one instrument, plus the tally."""
+    """
+    Deterministic agents' views on one instrument, plus the tally.
+
+    `agent_keys` restricts the council to a subset — useful when iterating on
+    one lens. Every aggregate below is then computed over that subset only, so
+    the response reports which agents ran (`roster`) and the caller can say so.
+    A net stance from 2 agents and one from 14 are different quantities wearing
+    the same field name.
+    """
     context = build_context(conn, symbol, as_of)
     actuals = _archive_values(context)
+    selected = _select(agent_keys)
 
     rows = []
-    for agent in _AGENTS:
+    for agent in selected:
         argument = agent.evaluate(context)
         row = _argument_to_dict(argument, actuals)
         row["display_name"] = agent.mandate.display_name
@@ -156,6 +197,17 @@ def run_council(
             # complete -- an omission the reader can't see is a lie by default.
             "awaiting_llm": len(LLM_MANDATE_KEYS),
         },
+        # What the numbers above were computed over. Present even on a full run
+        # so a consumer never has to infer whether a filter was applied, and
+        # `is_subset` is explicit rather than something the caller re-derives
+        # by comparing two counts.
+        "roster": {
+            "ran": [a.key for a in selected],
+            "deterministic_available": len(_AGENTS),
+            "is_subset": len(selected) != len(_AGENTS),
+            "bulls": sum(1 for a in selected if a.mandate.is_bull),
+            "bears": sum(1 for a in selected if not a.mandate.is_bull),
+        },
         "long_weight_pct": round(long_weight, 4),
         "short_weight_pct": round(short_weight, 4),
         "net_weight_pct": round(long_weight - short_weight, 4),
@@ -165,7 +217,9 @@ def run_council(
 
 
 def council_summary(
-    conn: sqlite3.Connection, as_of: datetime | None = None
+    conn: sqlite3.Connection,
+    as_of: datetime | None = None,
+    agent_keys: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """
     The net council stance for every instrument in the universe.
@@ -173,11 +227,18 @@ def council_summary(
     One `build_context` per symbol (~25ms each, dominated by the peer-stats
     queries), so a full sweep is well under a second -- no caching layer, which
     would only add a staleness bug to hide work that isn't slow.
+
+    `agent_keys` applies the same subset to every name, so the comparison across
+    instruments stays apples-to-apples.
     """
+    # Validate once, before the sweep: a bad key should fail immediately rather
+    # than after 20 context builds.
+    _select(agent_keys)
+
     out = []
     for symbol, _exchange, sector in PHASE0_UNIVERSE:
         try:
-            result = run_council(conn, symbol, as_of)
+            result = run_council(conn, symbol, as_of, agent_keys)
         except KeyError:
             # Symbol in the configured universe but not yet ingested. Skip it
             # rather than failing the whole sweep -- a partially-ingested
@@ -188,9 +249,48 @@ def council_summary(
                 "symbol": result["symbol"],
                 "sector": sector,
                 "tally": result["tally"],
+                "roster": result["roster"],
                 "long_weight_pct": result["long_weight_pct"],
                 "short_weight_pct": result["short_weight_pct"],
                 "net_weight_pct": result["net_weight_pct"],
             }
         )
     return out
+
+
+def presets() -> dict[str, Any]:
+    """
+    Selectable agent subsets for the dashboard's toggle.
+
+    Mirror pairs are the headline entry because they are the only two-agent
+    councils that can reach either conclusion. Offering a bare "run N agents"
+    control instead would, in roster order, hand you `bull-value` and
+    `bull-quality` -- two bulls, a council with no mechanism for producing a
+    short view, and a test that looks bullish for reasons that have nothing to
+    do with the data.
+    """
+    return {
+        "all": [a.key for a in _AGENTS],
+        "bulls": [a.key for a in _AGENTS if a.mandate.is_bull],
+        "bears": [a.key for a in _AGENTS if not a.mandate.is_bull],
+        "mirror_pairs": [
+            {
+                "bull": bull,
+                "bear": bear,
+                "signals": [s.value for s in roster.by_key(bull).primary_signals],
+            }
+            for bull, bear in roster.mirror_pairs()
+            # Pairs whose members both have a deterministic implementation;
+            # the LLM mandates form mirror pairs too but cannot run yet.
+            if bull in {a.key for a in _AGENTS} and bear in {a.key for a in _AGENTS}
+        ],
+        "agents": [
+            {
+                "key": a.key,
+                "display_name": a.mandate.display_name,
+                "stance": a.mandate.stance.value,
+                "signals": [s.value for s in a.mandate.primary_signals],
+            }
+            for a in _AGENTS
+        ],
+    }

@@ -88,10 +88,29 @@ def bars(symbol: str, months: int = Query(DEFAULT_MONTHS, ge=1, le=240)) -> dict
     return {"symbol": key, "months": months, "bars": rows}
 
 
+def _parse_agents(raw: str | None) -> list[str] | None:
+    """`?agents=a,b` -> ["a", "b"]; absent or blank -> None (the full council)."""
+    if raw is None:
+        return None
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+    return keys or None
+
+
 @app.get("/api/council/{symbol}")
-def council(symbol: str) -> dict:
+def council(
+    symbol: str,
+    agents: str | None = Query(
+        None,
+        description=(
+            "Comma-separated agent keys to restrict the council to, e.g. "
+            "'bull-value,bear-valuation-risk'. Omit for all deterministic "
+            "agents. Every aggregate in the response is computed over the "
+            "agents that ran — see the `roster` field."
+        ),
+    ),
+) -> dict:
     """
-    Every deterministic agent's view on one instrument, with its claims.
+    Deterministic agents' views on one instrument, with their claims.
 
     14 of the 20 mandates report here; the 6 that need a language model are
     counted in `tally.awaiting_llm` rather than omitted silently.
@@ -99,21 +118,40 @@ def council(symbol: str) -> dict:
     key = symbol.strip().upper()
     conn = get_connection()
     try:
-        return council_service.run_council(conn, key)
-    except KeyError:
+        return council_service.run_council(conn, key, agent_keys=_parse_agents(agents))
+    except KeyError as exc:
+        # _select raises KeyError for a bad agent key and build_context raises
+        # it for an unknown symbol. Distinguish them: a mistyped agent key is
+        # the caller's request being wrong (400), not a missing resource (404).
+        detail = exc.args[0] if exc.args else str(exc)
+        if "agent" in str(detail):
+            raise HTTPException(status_code=400, detail=detail)
         raise HTTPException(status_code=404, detail=f"No instrument {key!r}")
     finally:
         conn.close()
 
 
 @app.get("/api/council")
-def council_overview() -> list[dict]:
+def council_overview(agents: str | None = Query(None)) -> list[dict]:
     """Net council stance across the whole universe (~500ms for 20 names)."""
     conn = get_connection()
     try:
-        return council_service.council_summary(conn)
+        return council_service.council_summary(
+            conn, agent_keys=_parse_agents(agents)
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=exc.args[0] if exc.args else str(exc))
     finally:
         conn.close()
+
+
+@app.get("/api/council-presets")
+def council_presets() -> dict:
+    """
+    Selectable agent subsets: all, bulls, bears, mirror pairs, and the full
+    agent list for building a custom selection.
+    """
+    return council_service.presets()
 
 
 # Mounted after the API routes so it can never shadow them.

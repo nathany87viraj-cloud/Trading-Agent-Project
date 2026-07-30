@@ -162,6 +162,15 @@
     background: var(--hover-wash); color: var(--text-secondary);
     font-size: 12px; line-height: 1.5;
   }
+  /* A subset run is called out rather than blended into the normal chrome:
+     every aggregate on the card changes meaning when fewer agents vote, and
+     that has to be impossible to miss. */
+  .caveat.subset {
+    margin: 0 0 12px; border-left: 3px solid var(--neg);
+    background: color-mix(in srgb, var(--neg) 8%, transparent);
+    color: var(--text-primary);
+  }
+  #agent-filter { min-width: 250px; }
   /* Agent rows. Rendered as HTML rather than SVG because each carries an
      expandable claims list — an SVG bar can't hold a <details>. */
   .agent { border-top: 1px solid var(--border); }
@@ -283,7 +292,12 @@
         <h2 id="council-title">Council</h2>
         <div class="note" id="council-note"></div>
       </div>
+      <label class="field">
+        <span>Agents</span>
+        <select id="agent-filter" aria-label="Which agents to run"></select>
+      </label>
     </header>
+    <p class="caveat subset" id="subset-warning" hidden></p>
     <div class="tally" id="council-tally"></div>
     <div class="legend" id="council-legend"></div>
     <div id="council-rows"></div>
@@ -346,8 +360,16 @@ const PRESETS = [
 
 const state = {
   months: 23, symbol: null, bars: [], symbols: [], chartType: "line",
-  universe: null,  // council sweep result; null until explicitly requested
+  universe: null,   // council sweep result; null until explicitly requested
+  agentKeys: null,  // null = the full deterministic council
 };
+
+// `?agents=` for the current selection, or "" for all. Shared by the per-symbol
+// council and the universe sweep so the two are always over the same roster —
+// comparing a 2-agent sweep against a 14-agent card would be meaningless.
+function agentParam(prefix = "&") {
+  return state.agentKeys ? prefix + "agents=" + state.agentKeys.join(",") : "";
+}
 
 /* ── formatting ─────────────────────────────────────────────────── */
 const fmtUSD = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -701,13 +723,30 @@ function el2(tag, cls, text) {
 function renderCouncil(data) {
   el("council-title").textContent = `Council — ${data.symbol}`;
   const t = data.tally;
-  const reporting = t.long + t.short + t.flat + t.abstained;
+  const r = data.roster;
   el("council-note").textContent =
-    `${reporting} of ${reporting + t.awaiting_llm} mandates reporting · ` +
+    `${r.ran.length} of ${r.deterministic_available} deterministic agents ` +
+    `(${r.bulls} bull / ${r.bears} bear) · ` +
     `as of ${fmtDate(data.as_of.slice(0, 10))} · ` +
     `${fmtInt(data.coverage.price_bars)} bars, ` +
     `${data.coverage.fundamental_metrics} fundamentals, ` +
     `${data.coverage.news_items} headlines in context`;
+
+  // A subset changes what every number below MEANS, so say so loudly rather
+  // than leaving the reader to notice the row count changed.
+  const warn = el("subset-warning");
+  warn.hidden = !r.is_subset;
+  if (r.is_subset) {
+    const oneSided = r.bulls === 0 || r.bears === 0;
+    warn.textContent =
+      `Running ${r.ran.length} of ${r.deterministic_available} agents. ` +
+      `Every figure on this card — net stance, tallies, weights — is computed ` +
+      `over just these ${r.ran.length}, and is not comparable with a full-council run.` +
+      (oneSided
+        ? ` This selection is ${r.bulls === 0 ? "bears" : "bulls"} only, so it ` +
+          `cannot produce a ${r.bulls === 0 ? "long" : "short"} view whatever the data says.`
+        : "");
+  }
 
   // Tally. Net stance is stated as summed weights, which is what an aggregator
   // would actually size — not a headcount, since a 10%-conviction long and a
@@ -750,7 +789,7 @@ function renderCouncil(data) {
   }
 
   el("council-caveat").textContent =
-    `${t.awaiting_llm} mandates are absent from this view, not neutral in it — ` +
+    `${t.awaiting_llm} LLM mandates are absent from this view, not neutral in it — ` +
     `they need a language model to read news prose and to rebut the opposing case. ` +
     `Deterministic agents cite the archive directly, so their grounding score is ` +
     `1.0 by construction; that column exists to discriminate among the LLM agents ` +
@@ -1115,7 +1154,8 @@ async function loadCouncil() {
   const host = el("council-rows");
   host.classList.add("stale");
   try {
-    renderCouncil(await getJSON(`/api/council/${encodeURIComponent(state.symbol)}`));
+    renderCouncil(await getJSON(
+      `/api/council/${encodeURIComponent(state.symbol)}?${agentParam("")}`));
   } catch (err) {
     host.textContent = "";
     const p = el2("div", "msg", "Could not load the council: " + err.message);
@@ -1161,6 +1201,73 @@ for (const p of PRESETS) {
   host.appendChild(b);
 }
 
+/* ── agent selector ──────────────────────────────────────────────
+   Options are WHICH agents, never HOW MANY. A count control would slice the
+   roster in order — and the roster is seven bulls followed by seven bears, so
+   "run 2" would hand you two bulls: a council with no mechanism for reaching a
+   short view, and a test that reads bullish for reasons unrelated to the data.
+   Mirror pairs are the meaningful small councils: same signals, opposite
+   question, so either conclusion stays reachable.                          */
+async function initAgentFilter() {
+  const sel = el("agent-filter");
+  let presets;
+  try {
+    presets = await getJSON("/api/council-presets");
+  } catch (err) {
+    sel.disabled = true;
+    console.error("agent presets unavailable", err);
+    return;
+  }
+
+  const add = (parent, label, value) => {
+    const o = document.createElement("option");
+    o.textContent = label;
+    o.value = value;
+    parent.appendChild(o);
+    return o;
+  };
+  const group = (label) => {
+    const g = document.createElement("optgroup");
+    g.label = label;
+    sel.appendChild(g);
+    return g;
+  };
+
+  sel.textContent = "";
+  add(sel, `All ${presets.all.length} deterministic`, "");
+
+  const pairs = group("Mirror pairs (bull vs bear, same signals)");
+  for (const p of presets.mirror_pairs) {
+    const bull = presets.agents.find((a) => a.key === p.bull);
+    const bear = presets.agents.find((a) => a.key === p.bear);
+    add(pairs,
+      `${bull.display_name.replace(" (bull)", "")} vs ` +
+      `${bear.display_name.replace(" (bear)", "")}  ·  ${p.signals.join(", ")}`,
+      [p.bull, p.bear].join(","));
+  }
+
+  const single = group("One agent only");
+  for (const a of presets.agents) {
+    add(single, `${a.display_name}  ·  ${a.signals.join(", ")}`, a.key);
+  }
+
+  // One-sided groups last: they're occasionally useful for inspecting a whole
+  // side, but they cannot reach the opposite conclusion, so they should not sit
+  // where someone reaches for them by accident.
+  const sided = group("One side only — cannot reach the opposite view");
+  add(sided, `All ${presets.bulls.length} bulls`, presets.bulls.join(","));
+  add(sided, `All ${presets.bears.length} bears`, presets.bears.join(","));
+
+  sel.addEventListener("change", async () => {
+    state.agentKeys = sel.value ? sel.value.split(",") : null;
+    await loadCouncil();
+    // The universe sweep is only refreshed if it is already on screen —
+    // silently re-running 20 councils on a dropdown change would be a
+    // surprising half-second stall.
+    if (state.universe) el("load-universe").click();
+  });
+}
+
 // Chart type is a pure re-render of data already in hand — no refetch.
 const typeHost = el("chart-type");
 for (const [label, value] of [["Line", "line"], ["Candles", "candles"]]) {
@@ -1202,7 +1309,7 @@ el("load-universe").addEventListener("click", async () => {
   const original = button.textContent;
   button.textContent = "Running…";
   try {
-    state.universe = await getJSON("/api/council");
+    state.universe = await getJSON("/api/council?" + agentParam(""));
     drawUniverseStance(fig, state.universe);
     drawTable(el("universe-table"), [
       { label: "Symbol", get: (r) => r.symbol },
@@ -1243,6 +1350,7 @@ window.addEventListener("resize", () => {
   }, 140);
 });
 
+initAgentFilter();
 load({ keepSymbol: false });
 </script>
 </body>

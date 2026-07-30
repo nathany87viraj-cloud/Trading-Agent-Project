@@ -271,3 +271,26 @@ def by_key(key: str) -> AgentMandate:
         if mandate.key == key:
             return mandate
     raise KeyError(f"no agent mandate with key {key!r}")
+
+
+def mirror_pairs() -> tuple[tuple[str, str], ...]:
+    """
+    Bull/bear pairs that read the SAME signals and ask opposite questions of
+    them, as (bull_key, bear_key).
+
+    These are the only honest two-agent councils. Any other pair is either two
+    agents arguing past each other about different evidence, or -- worse, and
+    the obvious thing a "run the first N agents" control would do -- two agents
+    on the same side, producing a council that cannot reach the opposite
+    conclusion no matter what the data says.
+
+    Derived from the declared signal sets rather than hardcoded, so it stays
+    correct when a mandate's lens is retuned.
+    """
+    pairs = []
+    for bull in BULL_MANDATES:
+        fingerprint = frozenset(bull.primary_signals)
+        for bear in BEAR_MANDATES:
+            if frozenset(bear.primary_signals) == fingerprint:
+                pairs.append((bull.key, bear.key))
+    return tuple(pairs)
