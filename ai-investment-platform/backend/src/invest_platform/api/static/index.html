@@ -103,6 +103,13 @@
   .hero .delta { font-size: 13px; color: var(--text-secondary); }
   .hero .delta strong { font-weight: 600; }
 
+  /* Legend: present whenever the chart carries two colours (candle
+     up/down), absent for the single-series line, whose title already
+     names what is plotted. */
+  .legend { display: flex; gap: 16px; align-items: center; margin: -4px 0 10px; font-size: 12px; color: var(--text-secondary); }
+  .legend .item { display: flex; gap: 6px; align-items: center; }
+  .legend .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+
   /* Charts hold their previous render while refetching — no skeleton,
      no layout jump. */
   .stale { opacity: 0.45; transition: opacity 120ms; }
@@ -166,6 +173,10 @@
       <span>Window</span>
       <div class="presets" id="presets" role="group" aria-label="Time window"></div>
     </div>
+    <div class="field">
+      <span>Chart</span>
+      <div class="presets" id="chart-type" role="group" aria-label="Chart type"></div>
+    </div>
   </div>
 
   <section class="card">
@@ -179,7 +190,8 @@
         <div class="delta" id="hero-delta"></div>
       </div>
     </header>
-    <figure id="price-fig" aria-label="Daily closing price over the selected window"></figure>
+    <div class="legend" id="price-legend" hidden></div>
+    <figure id="price-fig" aria-label="Daily price over the selected window"></figure>
     <figure id="volume-fig" aria-label="Daily volume over the selected window"></figure>
     <details class="table-view">
       <summary>Table view — every bar in this window</summary>
@@ -222,7 +234,7 @@ const PRESETS = [
   { label: "23M", months: 23 },
 ];
 
-const state = { months: 23, symbol: null, bars: [], symbols: [] };
+const state = { months: 23, symbol: null, bars: [], symbols: [], chartType: "line" };
 
 /* ── formatting ─────────────────────────────────────────────────── */
 const fmtUSD = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -296,8 +308,12 @@ function showTip(x, y, when, rows) {
 }
 const hideTip = () => { tip.style.opacity = "0"; };
 
-/* ── price chart: line + crosshair ──────────────────────────────── */
-function drawPrice(fig, bars) {
+/* ── price chart: line or candlesticks, one shared frame ─────────
+   Both forms plot the same bars on the same axes and share the crosshair,
+   so the frame (scale, gridlines, hit layer) is built once and only the
+   marks differ. The y-domain does differ: a line only needs the closes,
+   while candle wicks reach the session high and low.                  */
+function drawPrice(fig, bars, type = "line") {
   fig.textContent = "";
   if (!bars.length) return;
 
@@ -306,15 +322,20 @@ function drawPrice(fig, bars) {
   const M = { top: 12, right: 62, bottom: 26, left: 8 };
   const iw = W - M.left - M.right;
   const ih = H - M.top - M.bottom;
+  const candles = type === "candles";
 
-  const closes = bars.map((b) => b.close);
-  const lo = Math.min(...closes);
-  const hi = Math.max(...closes);
+  const lo = candles ? Math.min(...bars.map((b) => b.low)) : Math.min(...bars.map((b) => b.close));
+  const hi = candles ? Math.max(...bars.map((b) => b.high)) : Math.max(...bars.map((b) => b.close));
   const ticks = niceTicks(lo - (hi - lo) * 0.06, hi + (hi - lo) * 0.06);
   const yMin = Math.min(ticks[0], lo);
   const yMax = Math.max(ticks[ticks.length - 1], hi);
 
-  const X = (i) => M.left + (bars.length === 1 ? iw / 2 : (i / (bars.length - 1)) * iw);
+  // Candles occupy a slot each and sit at its centre; a line's points sit on
+  // the edges so the series spans the full width.
+  const slot = iw / bars.length;
+  const X = candles
+    ? (i) => M.left + slot * (i + 0.5)
+    : (i) => M.left + (bars.length === 1 ? iw / 2 : (i / (bars.length - 1)) * iw);
   const Y = (v) => M.top + ih - ((v - yMin) / (yMax - yMin || 1)) * ih;
 
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
@@ -328,10 +349,43 @@ function drawPrice(fig, bars) {
     svg.appendChild(lab);
   }
 
-  // Area wash at 10%, then the 2px line on top.
-  const d = bars.map((b, i) => `${i ? "L" : "M"}${X(i).toFixed(2)},${Y(b.close).toFixed(2)}`).join("");
-  svg.appendChild(svgEl("path", { class: "area-wash", d: `${d}L${X(bars.length - 1)},${Y(yMin)}L${X(0)},${Y(yMin)}Z` }));
-  svg.appendChild(svgEl("path", { class: "series-line", d }));
+  if (candles) {
+    // Body width leaves a 2px surface gap between neighbours where there is
+    // room for one; below ~3px per session the candles necessarily merge
+    // into a density band (the note under the chart says so).
+    const bw = Math.max(1, Math.min(18, slot - 2));
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      const up = b.close >= b.open;
+      const color = up ? "var(--pos)" : "var(--neg)";
+      const cx = X(i);
+      // Wick first, so the body paints over its middle.
+      svg.appendChild(svgEl("line", {
+        x1: cx, x2: cx, y1: Y(b.high), y2: Y(b.low),
+        stroke: color, "stroke-width": Math.min(2, Math.max(1, bw / 4)),
+      }));
+      // Bodies are squared, not rounded: the 4px rounded data-end belongs to
+      // marks growing from a baseline. A candle body is a floating open→close
+      // range, and rounding it would misstate both ends.
+      const top = Y(Math.max(b.open, b.close));
+      const bh = Math.abs(Y(b.close) - Y(b.open));
+      svg.appendChild(svgEl("rect", {
+        x: cx - bw / 2, y: top, width: bw,
+        height: Math.max(1, bh),  // a doji still has to be visible
+        fill: color,
+      }));
+    }
+  } else {
+    // Area wash at 10%, then the 2px line on top.
+    const d = bars.map((b, i) => `${i ? "L" : "M"}${X(i).toFixed(2)},${Y(b.close).toFixed(2)}`).join("");
+    svg.appendChild(svgEl("path", { class: "area-wash", d: `${d}L${X(bars.length - 1)},${Y(yMin)}L${X(0)},${Y(yMin)}Z` }));
+    svg.appendChild(svgEl("path", { class: "series-line", d }));
+    // End marker: ≥8px, with a 2px surface ring so it stays legible.
+    svg.appendChild(svgEl("circle", {
+      class: "focus-dot", cx: X(bars.length - 1), cy: Y(bars[bars.length - 1].close), r: 4.5,
+      fill: "var(--pos)",
+    }));
+  }
 
   // X labels: first and last only — dense date ticks are noise when the
   // crosshair reports the exact date on hover.
@@ -341,34 +395,36 @@ function drawPrice(fig, bars) {
   xb.textContent = fmtDate(bars[bars.length - 1].date);
   svg.append(xa, xb);
 
-  // End marker: ≥8px, with a 2px surface ring so it stays legible.
-  svg.appendChild(svgEl("circle", {
-    class: "focus-dot", cx: X(bars.length - 1), cy: Y(bars[bars.length - 1].close), r: 4.5,
-    fill: "var(--pos)",
-  }));
-
   const cross = svgEl("line", { class: "crosshair", y1: M.top, y2: M.top + ih, opacity: 0 });
   const dot = svgEl("circle", { class: "focus-dot", r: 4.5, fill: "var(--pos)", opacity: 0 });
   svg.append(cross, dot);
 
-  // The crosshair snaps to the nearest bar, so the reader aims at a date
-  // rather than at a 2px line.
+  // The crosshair snaps to the nearest session, so the reader aims at a date
+  // rather than at a 2px mark.
   const hit = svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent", style: "cursor:crosshair" });
   svg.appendChild(hit);
 
   function track(ev) {
     const r = svg.getBoundingClientRect();
     const px = ((ev.clientX - r.left) / r.width) * W;
-    const frac = (px - M.left) / iw;
-    const i = Math.max(0, Math.min(bars.length - 1, Math.round(frac * (bars.length - 1))));
+    const i = candles
+      ? Math.max(0, Math.min(bars.length - 1, Math.floor((px - M.left) / slot)))
+      : Math.max(0, Math.min(bars.length - 1, Math.round(((px - M.left) / iw) * (bars.length - 1))));
     const b = bars[i];
+    const up = b.close >= b.open;
     cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("opacity", 1);
-    dot.setAttribute("cx", X(i)); dot.setAttribute("cy", Y(b.close)); dot.setAttribute("opacity", 1);
+    if (candles) {
+      dot.setAttribute("opacity", 0);
+    } else {
+      dot.setAttribute("cx", X(i)); dot.setAttribute("cy", Y(b.close)); dot.setAttribute("opacity", 1);
+    }
+    const key = candles ? (up ? "var(--pos)" : "var(--neg)") : "var(--pos)";
     showTip(ev.clientX, ev.clientY, fmtDate(b.date), [
-      { label: "Close", value: fmtUSD(b.close), color: "var(--pos)" },
+      { label: "Close", value: fmtUSD(b.close), color: key },
       { label: "Open", value: fmtUSD(b.open) },
       { label: "High", value: fmtUSD(b.high) },
       { label: "Low", value: fmtUSD(b.low) },
+      { label: "Change", value: fmtPct(((b.close / b.open) - 1) * 100) },
       { label: "Volume", value: fmtCompact(b.volume) },
     ]);
   }
@@ -378,6 +434,7 @@ function drawPrice(fig, bars) {
   });
 
   fig.appendChild(svg);
+  return { slot };
 }
 
 /* ── volume: its own panel sharing the x-window ─────────────────
@@ -565,11 +622,31 @@ function renderTiles(cov) {
 
 function renderPriceCard() {
   const bars = state.bars;
-  el("price-title").textContent = `${state.symbol} — daily close`;
+  const candles = state.chartType === "candles";
+  el("price-title").textContent = `${state.symbol} — ${candles ? "daily OHLC" : "daily close"}`;
   const meta = state.symbols.find((s) => s.symbol === state.symbol);
   el("price-note").textContent = bars.length
     ? `${fmtInt(bars.length)} trading days · ${fmtDate(bars[0].date)} → ${fmtDate(bars[bars.length - 1].date)}${meta ? " · " + meta.sector : ""}`
     : "No bars in this window.";
+
+  // Legend for candles (two colours = two things to tell apart); none for
+  // the line, which is a single series the title already names.
+  const legend = el("price-legend");
+  legend.textContent = "";
+  legend.hidden = !candles;
+  if (candles) {
+    for (const [label, color] of [["Close above open", "var(--pos)"], ["Close below open", "var(--neg)"]]) {
+      const item = document.createElement("span");
+      item.className = "item";
+      const sw = document.createElement("span");
+      sw.className = "swatch";
+      sw.style.background = color;
+      const tx = document.createElement("span");
+      tx.textContent = label;
+      item.append(sw, tx);
+      legend.appendChild(item);
+    }
+  }
 
   if (bars.length) {
     const last = bars[bars.length - 1].close;
@@ -584,7 +661,13 @@ function renderPriceCard() {
     delta.append(strong, document.createTextNode(` over ${state.months} months`));
   }
 
-  drawPrice(el("price-fig"), bars);
+  const drawn = drawPrice(el("price-fig"), bars, state.chartType);
+  // Be explicit when the window is too dense for candles to be read
+  // individually, rather than letting them silently mush together.
+  if (candles && drawn && drawn.slot < 3) {
+    el("price-note").textContent +=
+      ` · candles are ${drawn.slot.toFixed(1)}px wide at this window — switch to 1M or 3M to read them individually`;
+  }
   drawVolume(el("volume-fig"), bars);
   drawTable(el("bars-table"), [
     { label: "Date", get: (b) => fmtDate(b.date) },
@@ -705,6 +788,22 @@ for (const p of PRESETS) {
   host.appendChild(b);
 }
 
+// Chart type is a pure re-render of data already in hand — no refetch.
+const typeHost = el("chart-type");
+for (const [label, value] of [["Line", "line"], ["Candles", "candles"]]) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.setAttribute("aria-pressed", String(value === state.chartType));
+  b.addEventListener("click", () => {
+    state.chartType = value;
+    for (const other of typeHost.children) other.setAttribute("aria-pressed", String(other === b));
+    hideTip();
+    if (state.bars.length) renderPriceCard();
+  });
+  typeHost.appendChild(b);
+}
+
 el("symbol").addEventListener("change", async (e) => {
   state.symbol = e.target.value;
   setStale(true);
@@ -728,7 +827,7 @@ window.addEventListener("resize", () => {
   resizeTimer = setTimeout(() => {
     if (!state.bars.length) return;
     hideTip();
-    drawPrice(el("price-fig"), state.bars);
+    drawPrice(el("price-fig"), state.bars, state.chartType);
     drawVolume(el("volume-fig"), state.bars);
     drawReturns(el("returns-fig"), state.symbols);
   }, 140);
