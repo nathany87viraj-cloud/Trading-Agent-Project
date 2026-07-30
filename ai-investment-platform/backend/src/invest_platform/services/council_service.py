@@ -141,6 +141,98 @@ def _select(agent_keys: list[str] | None):
     return tuple(a for a in _AGENTS if a.key in wanted)
 
 
+def _pairing(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """
+    Group the agents that ran into mirror pairs, for the face-off view.
+
+    A pair's *shared fact* is computed from the claims both agents actually
+    emitted, not from their declared signals. The two are not the same thing: a
+    mandate declares which signals it may use, but on any given instrument it
+    cites whichever metrics were available, so the declared overlap can include
+    a metric one of them had to skip. Intersecting the real claims is what
+    guarantees the number shown between them is one they both genuinely read.
+
+    Agents whose mirror is an LLM mandate come back as `solo`. They are listed,
+    never dropped -- silently omitting two of fourteen agents from the headline
+    view would be exactly the kind of invisible omission the rest of this card
+    works to avoid.
+    """
+    present = {r["agent_key"]: r for r in rows}
+    pairs: list[dict[str, Any]] = []
+    claimed: set[str] = set()
+
+    for bull_key, bear_key in roster.mirror_pairs():
+        bull, bear = present.get(bull_key), present.get(bear_key)
+        if bull is None or bear is None:
+            continue
+        claimed |= {bull_key, bear_key}
+
+        bull_claims = {c["metric"]: c for c in bull["claims"]}
+        shared = [c for c in bear["claims"] if c["metric"] in bull_claims]
+        head = shared[0] if shared else None
+
+        took_a_side = {"LONG", "SHORT"}
+        pairs.append(
+            {
+                "bull": bull_key,
+                "bear": bear_key,
+                "signals": [s.value for s in roster.by_key(bull_key).primary_signals],
+                "shared_metric": head["metric"] if head else None,
+                "shared_value": head["value"] if head else None,
+                "shared_label": head["interpretation"] if head else None,
+                # The genuinely interesting state: both sides looked at the same
+                # number and both committed, in opposite directions.
+                "split": bull["direction"] in took_a_side
+                and bear["direction"] in took_a_side,
+            }
+        )
+
+    return {
+        "pairs": pairs,
+        "solo": [r["agent_key"] for r in rows if r["agent_key"] not in claimed],
+    }
+
+
+def _evidence(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    One entry per distinct fact, with every agent that cited it.
+
+    The inverse grouping of `agents`: there, a metric repeats once per agent
+    that read it; here it appears exactly once. Ordered by how many agents read
+    it, so the evidence the council actually leans on comes first.
+
+    The stored `value` is taken from the first citation. Every agent reading a
+    metric reads it from the same `MarketContext`, so they cannot disagree about
+    it -- and if they ever did, that would be a bug worth surfacing rather than
+    averaging away, which is why this takes a value rather than reconciling one.
+    """
+    facts: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for claim in row["claims"]:
+            fact = facts.setdefault(
+                claim["metric"],
+                {
+                    "metric": claim["metric"],
+                    "value": claim["value"],
+                    "signal": claim["signal"],
+                    "readers": [],
+                },
+            )
+            fact["readers"].append(
+                {
+                    "agent_key": row["agent_key"],
+                    "display_name": row["display_name"],
+                    "stance": row["stance"],
+                    "direction": row["direction"],
+                    "target_weight_pct": row["target_weight_pct"],
+                    # How THIS agent read the number. Same fact, different
+                    # lens -- which is the point of showing them together.
+                    "interpretation": claim["interpretation"],
+                }
+            )
+    return sorted(facts.values(), key=lambda f: (-len(f["readers"]), f["metric"]))
+
+
 def run_council(
     conn: sqlite3.Connection,
     symbol: str,
@@ -212,6 +304,12 @@ def run_council(
         "short_weight_pct": round(short_weight, 4),
         "net_weight_pct": round(long_weight - short_weight, 4),
         "agents": rows,
+        "pairing": _pairing(rows),
+        # Distinct facts behind the whole council, each appearing once, with the
+        # agents that read it. Powers the evidence-first view -- and quantifies
+        # the redundancy it removes: on a typical name the agent list prints
+        # `trailing_pe` four separate times.
+        "evidence": _evidence(rows),
         "archive_values": actuals,
     }
 

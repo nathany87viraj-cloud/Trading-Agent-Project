@@ -171,6 +171,94 @@
     color: var(--text-primary);
   }
   #agent-filter { min-width: 250px; }
+
+  /* ── view toggle ────────────────────────────────────────────── */
+  .viewbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
+  .viewhint { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; flex: 1 1 260px; }
+
+  /* ── A · compact grid ───────────────────────────────────────── */
+  .grid-a { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 7px; }
+  .tile {
+    position: relative; overflow: hidden; padding: 9px 10px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1);
+    cursor: pointer; text-align: left; width: 100%; font: inherit; color: inherit;
+  }
+  .tile:hover { border-color: var(--axis); }
+  /* Conviction as a fill behind the label rather than a separate bar: at tile
+     size a bar would be a few pixels tall and unreadable, whereas fill length
+     is legible even at a glance across 20 tiles. */
+  .tile .fill { position: absolute; inset: 0 auto 0 0; opacity: 0.16; }
+  .tile .nm { position: relative; font-size: 11.5px; font-weight: 600; line-height: 1.25; }
+  .tile .sg { position: relative; font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+  .tile .vd { position: relative; font-size: 11.5px; margin-top: 5px; font-variant-numeric: tabular-nums; }
+  .tile.flat .nm, .tile.flat .vd { color: var(--text-muted); }
+  .tile.abst { border-style: dashed; }
+
+  /* ── B · signal / noise ─────────────────────────────────────── */
+  .rank { display: grid; grid-template-columns: 1fr 120px 74px; gap: 12px; align-items: center;
+          padding: 8px 0; border-top: 1px solid var(--border); }
+  .rank:first-child { border-top: none; }
+  .rank .who b { font-size: 12.5px; font-weight: 600; }
+  .rank .who span { font-size: 10.5px; color: var(--text-muted); }
+  .rank .track { height: 10px; border-radius: 3px; background: var(--hover-wash); overflow: hidden; }
+  .rank .track i { display: block; height: 100%; border-radius: 3px; }
+  .rank .amt { text-align: right; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .quiet { margin-top: 12px; }
+  .quiet > summary { cursor: pointer; font-size: 12px; color: var(--text-secondary);
+                     padding: 9px 12px; background: var(--hover-wash); border-radius: 8px; }
+  .quiet .names { padding: 10px 12px 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.7; }
+
+  /* ── C · evidence-first ─────────────────────────────────────── */
+  .fact { padding: 11px 0; border-top: 1px solid var(--border); }
+  .fact:first-child { border-top: none; }
+  .fact .head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .fact .val { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .fact .met { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .fact .count { font-size: 11px; color: var(--text-muted); margin-left: auto; }
+  .readers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .reader {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px;
+    padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px;
+  }
+  .reader .pip { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-muted); }
+  .reader .amt { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+
+  /* ── D · face-off ───────────────────────────────────────────── */
+  .foaxis, .forow { display: grid; grid-template-columns: 1fr 168px 1fr; gap: 0 10px; align-items: center; }
+  .foaxis { font-size: 10px; color: var(--text-muted); text-transform: uppercase;
+            letter-spacing: 0.05em; padding-bottom: 6px; }
+  .foaxis .c { text-align: center; } .foaxis .r { text-align: right; }
+  .forow { padding: 9px 0; border-top: 1px solid var(--border); }
+  .forow:first-of-type { border-top: none; }
+  /* A split — both sides committed on the same number — is the one state worth
+     drawing attention to. It happens on roughly 3% of pair-instances, so a
+     highlight here is signal rather than decoration. */
+  .forow.split { background: var(--hover-wash); border-radius: 8px; padding-left: 8px; padding-right: 8px; }
+  .foside { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .foside.bull { justify-content: flex-end; text-align: right; }
+  /* Wrap rather than ellipsize. "Sector leaders…" tells the reader nothing —
+     an agent's name is its identity in every other view, and truncating it
+     here breaks the correspondence between layouts. */
+  .foside .nm { font-size: 11.5px; line-height: 1.3; }
+  .foside .amt { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .foside .bar { height: 10px; border-radius: 3px; flex: none; }
+  .foside.bull .bar { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .foside.bear .bar { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+  .foside.pass { color: var(--text-muted); }
+  .fofact { text-align: center; padding: 0 4px; }
+  .fofact .v { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .fofact .m { font-size: 9.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .fosolo { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
+  .fosolo .lead { font-size: 11px; color: var(--text-muted); margin-bottom: 6px; }
+
+  @media (max-width: 720px) {
+    .foaxis { display: none; }
+    .forow { grid-template-columns: 1fr; gap: 4px; padding: 11px 0; }
+    .foside.bull { justify-content: flex-start; text-align: left; flex-direction: row-reverse; }
+    .fofact { text-align: left; }
+    .rank { grid-template-columns: 1fr 74px; }
+    .rank .track { grid-column: 1 / -1; }
+  }
   /* Agent rows. Rendered as HTML rather than SVG because each carries an
      expandable claims list — an SVG bar can't hold a <details>. */
   .agent { border-top: 1px solid var(--border); }
@@ -299,8 +387,13 @@
     </header>
     <p class="caveat subset" id="subset-warning" hidden></p>
     <div class="tally" id="council-tally"></div>
+    <div class="viewbar">
+      <div class="presets" id="council-view-toggle" role="group" aria-label="Council layout"></div>
+      <span class="viewhint" id="council-view-hint"></span>
+    </div>
     <div class="legend" id="council-legend"></div>
     <div id="council-rows"></div>
+    <div id="agent-detail" hidden></div>
     <p class="caveat" id="council-caveat"></p>
     <details class="table-view">
       <summary>Table view — every agent, every claim</summary>
@@ -362,6 +455,8 @@ const state = {
   months: 23, symbol: null, bars: [], symbols: [], chartType: "line",
   universe: null,   // council sweep result; null until explicitly requested
   agentKeys: null,  // null = the full deterministic council
+  council: null,    // last council payload, so switching view needs no refetch
+  councilView: "A", // A grid · B ranked · C evidence · D face-off
 };
 
 // `?agents=` for the current selection, or "" for all. Shared by the per-symbol
@@ -774,7 +869,9 @@ function renderCouncil(data) {
   // out in words on every row, so identity never rests on colour alone.
   const legend = el("council-legend");
   legend.textContent = "";
-  for (const [label, color] of [["Long", "var(--pos)"], ["Short", "var(--neg)"]]) {
+  for (const [label, color] of [
+    ["Long", "var(--pos)"], ["Short", "var(--neg)"], ["No position", "var(--text-muted)"],
+  ]) {
     const wrap = el2("span", "item");
     const sw = el2("span", "swatch");
     sw.style.background = color;
@@ -782,11 +879,8 @@ function renderCouncil(data) {
     legend.appendChild(wrap);
   }
 
-  const host = el("council-rows");
-  host.textContent = "";
-  for (const a of data.agents) {
-    host.appendChild(councilRow(a));
-  }
+  state.council = data;
+  renderCouncilView();
 
   el("council-caveat").textContent =
     `${t.awaiting_llm} LLM mandates are absent from this view, not neutral in it — ` +
@@ -799,9 +893,263 @@ function renderCouncil(data) {
   drawCouncilTable(data);
 }
 
-function councilRow(a) {
+/* ── the four council layouts ────────────────────────────────────
+   Same data, four framings. They exist because the council answers several
+   different questions and no single arrangement answers them all:
+
+     A  grid      "how does the whole council look right now?"   (default)
+     B  ranked    "who actually took a position, strongest first?"
+     C  evidence  "what do we know about this stock?"
+     D  face-off  "where do the two sides genuinely disagree?"
+
+   D is the only one that shows the roster's mirror-pair structure, and C is
+   the only one that prints each archived number exactly once -- the agent list
+   renders 26 claim rows to convey 11 distinct facts.                       */
+
+const COUNCIL_VIEWS = {
+  A: { label: "Grid", hint: "Every agent at a glance. Fill length is conviction — click a tile for its claims." },
+  B: { label: "Ranked", hint: "Only agents that took a position, strongest conviction first. The rest collapse below." },
+  C: { label: "Evidence", hint: "One row per fact, with the agents that read it. Each number appears exactly once." },
+  D: { label: "Face-off", hint: "Mirror pairs — a bull and a bear reading the same number. Highlighted rows are genuine splits." },
+};
+
+const dirColor = (d) =>
+  d === "LONG" ? "var(--pos)" : d === "SHORT" ? "var(--neg)" : "var(--text-muted)";
+
+function renderCouncilView() {
+  const data = state.council;
+  if (!data) return;
+  const host = el("council-rows");
+  host.textContent = "";
+  ({ A: viewGrid, B: viewRanked, C: viewEvidence, D: viewFaceOff }[state.councilView])(host, data);
+  el("council-view-hint").textContent = COUNCIL_VIEWS[state.councilView].hint;
+  for (const b of el("council-view-toggle").children) {
+    b.setAttribute("aria-pressed", String(b.dataset.view === state.councilView));
+  }
+}
+
+/* A · compact grid — the default. Whole council in one screenful. */
+function viewGrid(host, data) {
+  const grid = el2("div", "grid-a");
+  for (const a of data.agents) {
+    const abstained = a.status !== "OK";
+    const flat = abstained || a.direction === "FLAT";
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "tile" + (flat ? " flat" : "") + (abstained ? " abst" : "");
+
+    if (!flat) {
+      const fill = el2("div", "fill");
+      fill.style.width = (a.conviction * 100).toFixed(1) + "%";
+      fill.style.background = dirColor(a.direction);
+      tile.appendChild(fill);
+    }
+    tile.appendChild(el2("div", "nm", a.display_name));
+    tile.appendChild(el2("div", "sg", a.signals.join(" · ").toLowerCase()));
+
+    const vd = el2("div", "vd");
+    if (abstained) vd.textContent = "abstained";
+    else if (flat) vd.textContent = "no position";
+    else {
+      vd.style.color = dirColor(a.direction);
+      vd.textContent = `${a.target_weight_pct.toFixed(2)}% ${a.direction.toLowerCase()}`;
+    }
+    tile.appendChild(vd);
+
+    // The grid trades reasoning for density, so every tile stays a way back to
+    // it — otherwise the default view would be the one that hides the claims.
+    tile.addEventListener("click", () => showAgentDetail(a));
+    grid.appendChild(tile);
+  }
+  host.appendChild(grid);
+}
+
+/* B · ranked — signal separated from the nine agents that passed. */
+function viewRanked(host, data) {
+  const active = data.agents
+    .filter((a) => a.status === "OK" && a.direction !== "FLAT")
+    .sort((x, y) => y.conviction - x.conviction);
+  const quiet = data.agents.filter((a) => !(a.status === "OK" && a.direction !== "FLAT"));
+
+  if (!active.length) {
+    host.appendChild(el2("div", "msg", "No agent took a position on this instrument."));
+  }
+  for (const a of active) {
+    const row = el2("div", "rank");
+    const who = el2("div", "who");
+    who.appendChild(el2("b", null, a.display_name));
+    who.appendChild(el2("span", null, "  " + a.signals.join(" · ").toLowerCase()));
+
+    const track = el2("div", "track");
+    const fill = document.createElement("i");
+    fill.style.width = (a.conviction * 100).toFixed(1) + "%";
+    fill.style.background = dirColor(a.direction);
+    track.appendChild(fill);
+
+    const amt = el2("div", "amt", `${a.target_weight_pct.toFixed(2)}%`);
+    amt.style.color = dirColor(a.direction);
+
+    row.append(who, track, amt);
+    row.addEventListener("click", () => showAgentDetail(a));
+    row.style.cursor = "pointer";
+    host.appendChild(row);
+  }
+
+  if (quiet.length) {
+    const box = document.createElement("details");
+    box.className = "quiet";
+    const sum = document.createElement("summary");
+    const abst = quiet.filter((a) => a.status !== "OK").length;
+    sum.textContent =
+      `${quiet.length} agents took no position` +
+      (abst ? ` (${abst} abstained — required input missing)` : "") +
+      " — their lens found nothing here";
+    box.appendChild(sum);
+    box.appendChild(el2("div", "names", quiet.map((a) => a.display_name).join(" · ")));
+    host.appendChild(box);
+  }
+}
+
+/* C · evidence-first — the fact is the row; agents are tags on it. */
+function viewEvidence(host, data) {
+  for (const f of data.evidence) {
+    const box = el2("div", "fact");
+    const head = el2("div", "head");
+    head.appendChild(el2("span", "val", formatMetric(f.metric, f.value)));
+    head.appendChild(el2("span", "met", f.metric.replace(/_/g, " ")));
+    head.appendChild(el2("span", "count",
+      `${f.readers.length} agent${f.readers.length === 1 ? "" : "s"} read this`));
+    box.appendChild(head);
+
+    const readers = el2("div", "readers");
+    for (const r of f.readers) {
+      const chip = el2("span", "reader");
+      const pip = el2("span", "pip");
+      pip.style.background = dirColor(r.direction);
+      const name = el2("span", null, r.display_name);
+      if (r.direction === "LONG" || r.direction === "SHORT") name.style.color = dirColor(r.direction);
+      chip.append(pip, name);
+      chip.appendChild(el2("span", "amt",
+        r.direction === "LONG" || r.direction === "SHORT"
+          ? `${r.target_weight_pct.toFixed(1)}%`
+          : r.direction === "FLAT" ? "passed" : "abstained"));
+      chip.title = r.interpretation;
+      readers.appendChild(chip);
+    }
+    box.appendChild(readers);
+    host.appendChild(box);
+  }
+}
+
+/* D · face-off — the roster's mirror-pair structure made visible. */
+function viewFaceOff(host, data) {
+  const byKey = Object.fromEntries(data.agents.map((a) => [a.agent_key, a]));
+  const axis = el2("div", "foaxis");
+  axis.append(el2("span", null, "◀ bull case"),
+              el2("span", "c", "shared evidence"),
+              el2("span", "r", "bear case ▶"));
+  host.appendChild(axis);
+
+  const side = (a, which) => {
+    const box = el2("div", "foside " + which);
+    const acted = a.status === "OK" && a.direction !== "FLAT";
+    if (!acted) box.classList.add("pass");
+    const nm = el2("span", "nm", a.display_name.replace(/ \((bull|bear)\)$/, ""));
+    if (!acted) {
+      const note = el2("span", "amt", a.status !== "OK" ? "abstained" : "—");
+      box.append(...(which === "bull" ? [note, nm] : [nm, note]));
+      return box;
+    }
+    const amt = el2("span", "amt", `${a.target_weight_pct.toFixed(2)}%`);
+    amt.style.color = dirColor(a.direction);
+    const bar = el2("span", "bar");
+    bar.style.width = Math.max(3, a.conviction * 60).toFixed(0) + "px";
+    bar.style.background = dirColor(a.direction);
+    // Bars grow outward from the shared fact, so the longer bar is the side
+    // with more conviction and the eye lands on the imbalance.
+    box.append(...(which === "bull" ? [nm, amt, bar] : [bar, amt, nm]));
+    return box;
+  };
+
+  for (const p of data.pairing.pairs) {
+    const bull = byKey[p.bull], bear = byKey[p.bear];
+    if (!bull || !bear) continue;
+    const row = el2("div", "forow" + (p.split ? " split" : ""));
+    const fact = el2("div", "fofact");
+    fact.appendChild(el2("div", "v",
+      p.shared_metric ? formatMetric(p.shared_metric, p.shared_value) : "—"));
+    fact.appendChild(el2("div", "m",
+      p.shared_metric ? p.shared_metric.replace(/_/g, " ") : p.signals.join(" · ").toLowerCase()));
+    if (p.shared_label) fact.title = p.shared_label;
+    row.append(side(bull, "bull"), fact, side(bear, "bear"));
+    row.addEventListener("click", () => showAgentDetail(bull, bear));
+    row.style.cursor = "pointer";
+    host.appendChild(row);
+  }
+
+  // Two mandates have no runnable mirror because their opposite number needs a
+  // language model. Listed rather than dropped: silently hiding 2 of 14 agents
+  // from the headline view is exactly the omission this card avoids elsewhere.
+  const solo = data.pairing.solo.map((k) => byKey[k]).filter(Boolean);
+  if (solo.length) {
+    const box = el2("div", "fosolo");
+    box.appendChild(el2("div", "lead",
+      `${solo.length} agents have no counterpart yet — their mirror mandate needs a language model`));
+    for (const a of solo) {
+      const row = el2("div", "forow");
+      const fact = el2("div", "fofact");
+      fact.appendChild(el2("div", "m", a.signals.join(" · ").toLowerCase()));
+      row.append(
+        side(a, a.stance === "BULL" ? "bull" : "bear"),
+        fact,
+        el2("div", null, ""),
+      );
+      if (a.stance === "BEAR") {
+        row.textContent = "";
+        row.append(el2("div", null, ""), fact, side(a, "bear"));
+      }
+      row.addEventListener("click", () => showAgentDetail(a));
+      row.style.cursor = "pointer";
+      box.appendChild(row);
+    }
+    host.appendChild(box);
+  }
+}
+
+/* Shared detail panel. Every view is a different arrangement of the same
+   agents, so the drill-down is written once rather than four times. */
+function showAgentDetail(...agents) {
+  const box = el("agent-detail");
+  box.textContent = "";
+  for (const a of agents) {
+    box.appendChild(councilRow(a, { open: agents.length === 1 }));
+  }
+  box.hidden = false;
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// Metric-aware formatting. The archive stores raw provider values on
+// inconsistent scales (see the units block in agents/deterministic.py), so a
+// generic number formatter would print "1.4147099" for a 141% return.
+function formatMetric(metric, value) {
+  if (value == null) return "—";
+  if (metric === "trailing_pe" || metric === "forward_pe" || metric === "price_to_book")
+    return value.toFixed(1) + "x";
+  if (metric === "debt_to_equity") return (value / 100).toFixed(2) + "x";
+  if (metric === "roe" || metric === "profit_margin" || metric === "revenue_growth" ||
+      metric === "payout_ratio" || metric === "sector_median_roe")
+    return (value * 100).toFixed(1) + "%";
+  if (metric === "dividend_yield") return value.toFixed(2) + "%";
+  if (metric === "market_cap") return "$" + fmtCompact(value);
+  if (metric === "beta") return value.toFixed(2);
+  // Everything else out of agents/features.py is already a percent.
+  return (value >= 0 ? "+" : "−") + Math.abs(value).toFixed(1) + "%";
+}
+
+function councilRow(a, { open = false } = {}) {
   const row = document.createElement("details");
   row.className = "agent" + (a.status !== "OK" ? " abstained" : "");
+  row.open = open;
 
   const summary = document.createElement("summary");
 
@@ -1199,6 +1547,23 @@ for (const p of PRESETS) {
     load();
   });
   host.appendChild(b);
+}
+
+// View switching is a pure re-render of data already in hand — no refetch, so
+// comparing layouts is instant and costs the server nothing.
+const viewToggle = el("council-view-toggle");
+for (const [key, cfg] of Object.entries(COUNCIL_VIEWS)) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.dataset.view = key;
+  b.textContent = `${key} · ${cfg.label}`;
+  b.setAttribute("aria-pressed", String(key === state.councilView));
+  b.addEventListener("click", () => {
+    state.councilView = key;
+    el("agent-detail").hidden = true;   // a drill-down from the old layout is stale
+    renderCouncilView();
+  });
+  viewToggle.appendChild(b);
 }
 
 /* ── agent selector ──────────────────────────────────────────────
