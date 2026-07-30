@@ -152,6 +152,83 @@
 
   .msg { padding: 14px 0; color: var(--text-secondary); }
   .msg code { background: var(--hover-wash); padding: 2px 5px; border-radius: 4px; }
+
+  /* ── council ────────────────────────────────────────────────── */
+  .tally { display: flex; flex-wrap: wrap; gap: 18px; align-items: baseline; margin-bottom: 4px; }
+  .tally .item { font-size: 13px; color: var(--text-secondary); }
+  .tally .item b { font-size: 16px; color: var(--text-primary); font-weight: 600; }
+  .caveat {
+    margin: 10px 0 0; padding: 9px 12px; border-radius: 8px;
+    background: var(--hover-wash); color: var(--text-secondary);
+    font-size: 12px; line-height: 1.5;
+  }
+  /* Agent rows. Rendered as HTML rather than SVG because each carries an
+     expandable claims list — an SVG bar can't hold a <details>. */
+  .agent { border-top: 1px solid var(--border); }
+  .agent:first-child { border-top: none; }
+  .agent > summary {
+    display: grid; grid-template-columns: 190px 1fr 92px; gap: 12px;
+    align-items: center; padding: 7px 0; cursor: pointer; list-style: none;
+  }
+  .agent > summary::-webkit-details-marker { display: none; }
+  .agent > summary:hover { background: var(--hover-wash); }
+  .agent .name { font-size: 12.5px; font-weight: 500; }
+  .agent .name span { display: block; font-weight: 400; color: var(--text-muted); font-size: 11px; }
+  .agent .verdict { font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+  .agent .verdict b { color: var(--text-primary); font-weight: 600; }
+  .agent.abstained .name, .agent.abstained .verdict { color: var(--text-muted); }
+
+  /* The conviction track: a centre baseline with the bar growing left (short)
+     or right (long). Conviction is definitionally ±1, so unlike the returns
+     chart a symmetric axis is honest here rather than wasted space. */
+  .track { position: relative; height: 20px; }
+  .track::before {
+    content: ""; position: absolute; left: 50%; top: 0; bottom: 0;
+    width: 1px; background: var(--axis);
+  }
+  .track .bar {
+    position: absolute; top: 3px; height: 14px; min-width: 2px;
+    border-radius: 4px;
+  }
+  .track .bar.long  { left: 50%; background: var(--pos); border-top-left-radius: 0; border-bottom-left-radius: 0; }
+  .track .bar.short { right: 50%; background: var(--neg); border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .track .flat {
+    position: absolute; left: 50%; top: 5px; height: 10px; width: 3px;
+    margin-left: -1px; background: var(--text-muted); border-radius: 1px;
+  }
+  .track .none { position: absolute; left: 50%; top: 2px; transform: translateX(-50%);
+                 font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+
+  .claims { padding: 4px 0 12px 190px; }
+  .claims .why { color: var(--text-secondary); font-size: 12px; margin-bottom: 8px; font-style: italic; }
+  .claim {
+    display: grid; grid-template-columns: 128px 150px 1fr; gap: 10px;
+    font-size: 11.5px; padding: 3px 0; color: var(--text-secondary);
+  }
+  .claim .sig { color: var(--text-muted); font-size: 10.5px; letter-spacing: 0.02em; }
+  .claim .num { font-variant-numeric: tabular-nums; color: var(--text-primary); font-weight: 500; }
+  .badge {
+    display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 999px;
+    background: var(--hover-wash); color: var(--text-muted); margin-left: 6px;
+    vertical-align: 1px;
+  }
+  /* Narrow screens reflow the conviction track onto its own row rather than
+     hiding it. Dropping it would remove the one element that makes 14 agents
+     comparable at a glance — the numbers alone don't show the spread. */
+  @media (max-width: 720px) {
+    .agent > summary {
+      grid-template-columns: 1fr 88px;
+      grid-template-areas: "name verdict" "track track";
+      row-gap: 2px;
+      padding: 9px 0;
+    }
+    .agent .name { grid-area: name; }
+    .agent .verdict { grid-area: verdict; }
+    .agent .track { grid-area: track; }
+    .claims { padding-left: 0; }
+    .claim { grid-template-columns: 1fr; gap: 0; }
+    .claim .num { margin: 1px 0; }
+  }
 </style>
 </head>
 <body>
@@ -159,7 +236,8 @@
 
   <header class="page">
     <h1>AI Investment Platform — ingested price data</h1>
-    <p>Read-only view of the daily bars in <code>platform.db</code>. Phase 0 data; no positions, no agents, no orders.</p>
+    <p>Read-only view of <code>platform.db</code> and the deterministic half of the
+       agent council. Research tooling — no positions, no orders, paper only.</p>
   </header>
 
   <section class="tiles" id="tiles" aria-label="Coverage summary"></section>
@@ -202,6 +280,38 @@
   <section class="card">
     <header>
       <div>
+        <h2 id="council-title">Council</h2>
+        <div class="note" id="council-note"></div>
+      </div>
+    </header>
+    <div class="tally" id="council-tally"></div>
+    <div class="legend" id="council-legend"></div>
+    <div id="council-rows"></div>
+    <p class="caveat" id="council-caveat"></p>
+    <details class="table-view">
+      <summary>Table view — every agent, every claim</summary>
+      <div class="scroll"><table id="council-table"></table></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <header>
+      <div>
+        <h2>Net council stance across the universe</h2>
+        <div class="note">Summed long weight minus summed short weight, per instrument. Loads on demand — one council run per name.</div>
+      </div>
+      <button type="button" id="load-universe">Run all 20</button>
+    </header>
+    <figure id="universe-fig" aria-label="Net council stance per instrument"></figure>
+    <details class="table-view" id="universe-table-wrap" hidden>
+      <summary>Table view — all instruments</summary>
+      <div class="scroll"><table id="universe-table"></table></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <header>
+      <div>
         <h2>Return across the window</h2>
         <div class="note" id="returns-note">First close to last close, per instrument.</div>
       </div>
@@ -234,7 +344,10 @@ const PRESETS = [
   { label: "23M", months: 23 },
 ];
 
-const state = { months: 23, symbol: null, bars: [], symbols: [], chartType: "line" };
+const state = {
+  months: 23, symbol: null, bars: [], symbols: [], chartType: "line",
+  universe: null,  // council sweep result; null until explicitly requested
+};
 
 /* ── formatting ─────────────────────────────────────────────────── */
 const fmtUSD = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -572,6 +685,246 @@ function drawReturns(fig, rows) {
   fig.appendChild(svg);
 }
 
+/* ── council ────────────────────────────────────────────────────── */
+
+// Every label below goes in via textContent. Agent keys, theses, and claim
+// interpretations all originate server-side, and string-concatenating them into
+// innerHTML would be an injection path for anything that ever reaches the
+// mandate table.
+function el2(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+function renderCouncil(data) {
+  el("council-title").textContent = `Council — ${data.symbol}`;
+  const t = data.tally;
+  const reporting = t.long + t.short + t.flat + t.abstained;
+  el("council-note").textContent =
+    `${reporting} of ${reporting + t.awaiting_llm} mandates reporting · ` +
+    `as of ${fmtDate(data.as_of.slice(0, 10))} · ` +
+    `${fmtInt(data.coverage.price_bars)} bars, ` +
+    `${data.coverage.fundamental_metrics} fundamentals, ` +
+    `${data.coverage.news_items} headlines in context`;
+
+  // Tally. Net stance is stated as summed weights, which is what an aggregator
+  // would actually size — not a headcount, since a 10%-conviction long and a
+  // 100%-conviction long are not one vote each.
+  const tally = el("council-tally");
+  tally.textContent = "";
+  const net = data.net_weight_pct;
+  const items = [
+    ["Net stance", `${net >= 0 ? "+" : "−"}${Math.abs(net).toFixed(2)}%`,
+     net >= 0 ? "var(--pos)" : "var(--neg)"],
+    ["Long", `${t.long}`, null],
+    ["Short", `${t.short}`, null],
+    ["No position", `${t.flat}`, null],
+    ["Abstained", `${t.abstained}`, null],
+  ];
+  for (const [label, value, color] of items) {
+    const item = el2("span", "item");
+    const b = el2("b", null, value);
+    if (color) b.style.color = color;
+    item.append(b, document.createTextNode(" " + label));
+    tally.appendChild(item);
+  }
+
+  // Two colours on screen, so a legend is present. Direction is also written
+  // out in words on every row, so identity never rests on colour alone.
+  const legend = el("council-legend");
+  legend.textContent = "";
+  for (const [label, color] of [["Long", "var(--pos)"], ["Short", "var(--neg)"]]) {
+    const wrap = el2("span", "item");
+    const sw = el2("span", "swatch");
+    sw.style.background = color;
+    wrap.append(sw, el2("span", null, label));
+    legend.appendChild(wrap);
+  }
+
+  const host = el("council-rows");
+  host.textContent = "";
+  for (const a of data.agents) {
+    host.appendChild(councilRow(a));
+  }
+
+  el("council-caveat").textContent =
+    `${t.awaiting_llm} mandates are absent from this view, not neutral in it — ` +
+    `they need a language model to read news prose and to rebut the opposing case. ` +
+    `Deterministic agents cite the archive directly, so their grounding score is ` +
+    `1.0 by construction; that column exists to discriminate among the LLM agents ` +
+    `once they report. This is a distribution of views, not a recommendation — ` +
+    `nothing here sizes a position or places an order.`;
+
+  drawCouncilTable(data);
+}
+
+function councilRow(a) {
+  const row = document.createElement("details");
+  row.className = "agent" + (a.status !== "OK" ? " abstained" : "");
+
+  const summary = document.createElement("summary");
+
+  const name = el2("div", "name", a.display_name);
+  name.appendChild(el2("span", null, a.signals.join(" · ")));
+  if (a.family !== "QUANT") name.appendChild(el2("span", "badge", a.family));
+
+  const track = el2("div", "track");
+  if (a.status !== "OK") {
+    track.appendChild(el2("div", "none", "abstained — required input missing"));
+  } else if (a.direction === "FLAT") {
+    track.appendChild(el2("div", "flat"));
+  } else {
+    const bar = el2("div", "bar " + a.direction.toLowerCase());
+    // Half the track is one full unit of conviction, so a bar's width is
+    // conviction as a percentage of that half.
+    bar.style.width = (a.conviction * 50).toFixed(2) + "%";
+    track.appendChild(bar);
+  }
+
+  const verdict = el2("div", "verdict");
+  if (a.status !== "OK") {
+    verdict.textContent = "—";
+  } else if (a.direction === "FLAT") {
+    verdict.textContent = "no position";
+  } else {
+    verdict.appendChild(el2("b", null, `${a.target_weight_pct.toFixed(2)}%`));
+    verdict.appendChild(el2("span", null, ` ${a.direction.toLowerCase()}`));
+  }
+
+  summary.append(name, track, verdict);
+  row.appendChild(summary);
+
+  const claims = el2("div", "claims");
+  claims.appendChild(el2("div", "why", a.rationale || a.thesis));
+  if (a.status === "OK") {
+    const meta = el2("div", "claim");
+    meta.append(
+      el2("span", "sig", "SCORING"),
+      el2("span", "num",
+        `conviction ${a.conviction.toFixed(3)} · confidence ${a.confidence.toFixed(2)}`),
+      el2("span", null,
+        `${a.horizon_days}-day horizon · grounding ` +
+        (a.grounding.score === null ? "n/a"
+          : `${a.grounding.score.toFixed(2)} (${a.grounding.verified} verified` +
+            (a.grounding.contradicted ? `, ${a.grounding.contradicted} contradicted` : "") +
+            (a.grounding.unverifiable ? `, ${a.grounding.unverifiable} unverifiable` : "") + ")")),
+    );
+    claims.appendChild(meta);
+  }
+  for (const c of a.claims) {
+    const line = el2("div", "claim");
+    line.append(
+      el2("span", "sig", c.signal),
+      el2("span", "num", `${c.metric} = ${c.value}`),
+      el2("span", null, c.interpretation),
+    );
+    claims.appendChild(line);
+  }
+  row.appendChild(claims);
+  return row;
+}
+
+function drawCouncilTable(data) {
+  drawTable(el("council-table"), [
+    { label: "Agent", get: (a) => a.display_name },
+    { label: "Side", get: (a) => a.stance },
+    { label: "Family", get: (a) => a.family },
+    { label: "Status", get: (a) => a.status },
+    { label: "View", get: (a) => a.direction ?? "—" },
+    { label: "Conviction", get: (a) => (a.conviction == null ? "—" : a.conviction.toFixed(4)) },
+    { label: "Weight", get: (a) => (a.target_weight_pct == null ? "—" : a.target_weight_pct.toFixed(2) + "%") },
+    { label: "Horizon", get: (a) => (a.horizon_days == null ? "—" : a.horizon_days + "d") },
+    { label: "Grounding", get: (a) => (a.grounding?.score == null ? "—" : a.grounding.score.toFixed(2)) },
+    { label: "Claims", get: (a) => a.claims.map((c) => `${c.metric}=${c.value}`).join("; ") || "—" },
+  ], data.agents);
+}
+
+/* ── universe stance: diverging bars, one per instrument ─────────── */
+function drawUniverseStance(fig, rows) {
+  fig.textContent = "";
+  if (!rows.length) return;
+
+  const sorted = [...rows].sort((a, b) => b.net_weight_pct - a.net_weight_pct);
+  const W = fig.clientWidth || 900;
+  const rowH = 26;
+  const M = { top: 8, right: 16, bottom: 22, left: 60 };
+  const H = M.top + sorted.length * rowH + M.bottom;
+  const iw = W - M.left - M.right;
+
+  const nets = sorted.map((r) => r.net_weight_pct);
+  const posMax = Math.max(0, ...nets);
+  const negMax = Math.max(0, ...nets.map((v) => -v));
+  const total = (posMax + negMax) || 1;
+  const labelRoom = (posMax > 0 ? 66 : 0) + (negMax > 0 ? 66 : 0);
+  const plot = Math.max(80, iw - labelRoom);
+  const scale = plot / total;
+  const zero = M.left + (negMax > 0 ? negMax * scale + 66 : 0);
+  const X = (v) => zero + v * scale;
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
+
+  for (const t of niceTicks(-negMax, posMax, 6)) {
+    if (t < -negMax || t > posMax) continue;
+    svg.appendChild(svgEl("line", { class: "tick-line", x1: X(t), x2: X(t), y1: M.top, y2: M.top + sorted.length * rowH }));
+    const lab = svgEl("text", { x: X(t), y: H - 6, "text-anchor": "middle" });
+    lab.textContent = (t > 0 ? "+" : "") + t.toFixed(0) + "%";
+    svg.appendChild(lab);
+  }
+
+  sorted.forEach((r, i) => {
+    const up = r.net_weight_pct >= 0;
+    const color = up ? "var(--pos)" : "var(--neg)";
+    const bh = Math.min(24, rowH - 8);
+    const y = M.top + i * rowH + (rowH - bh) / 2;
+    const x0 = up ? zero : X(r.net_weight_pct);
+    const w = Math.abs(X(r.net_weight_pct) - zero);
+
+    const g = svgEl("g", { tabindex: "0", role: "listitem", style: "cursor:pointer" });
+    g.appendChild(svgEl("rect", { x: M.left, y: M.top + i * rowH, width: iw, height: rowH, fill: "transparent" }));
+    g.appendChild(svgEl("rect", { x: x0, y, width: Math.max(w, 1), height: bh, rx: 4, fill: color }));
+    if (w > 4) g.appendChild(svgEl("rect", { x: up ? zero : zero - 4, y, width: 4, height: bh, fill: color }));
+
+    const nm = svgEl("text", { class: "bar-name", x: M.left - 10, y: y + bh / 2 + 4, "text-anchor": "end" });
+    nm.textContent = r.symbol;
+    const val = svgEl("text", {
+      class: "bar-value",
+      x: up ? X(r.net_weight_pct) + 7 : X(r.net_weight_pct) - 7,
+      y: y + bh / 2 + 4,
+      "text-anchor": up ? "start" : "end",
+    });
+    val.textContent = fmtPct(r.net_weight_pct);
+    g.append(nm, val);
+
+    const detail = (ev) => {
+      const box = g.getBoundingClientRect();
+      showTip(ev.clientX ?? box.right, ev.clientY ?? box.top + box.height,
+        `${r.symbol} · ${r.sector}`, [
+          { label: "Net stance", value: fmtPct(r.net_weight_pct), color },
+          { label: "Long weight", value: r.long_weight_pct.toFixed(2) + "%" },
+          { label: "Short weight", value: r.short_weight_pct.toFixed(2) + "%" },
+          { label: "Long / short", value: `${r.tally.long} / ${r.tally.short}` },
+          { label: "Flat / abstained", value: `${r.tally.flat} / ${r.tally.abstained}` },
+        ]);
+    };
+    g.addEventListener("pointermove", detail);
+    g.addEventListener("focus", detail);
+    g.addEventListener("pointerleave", hideTip);
+    g.addEventListener("blur", hideTip);
+    // Clicking a bar loads that instrument's full council above.
+    g.addEventListener("click", () => {
+      el("symbol").value = r.symbol;
+      el("symbol").dispatchEvent(new Event("change"));
+      el("council-title").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    svg.appendChild(g);
+  });
+
+  svg.appendChild(svgEl("line", { class: "axis-line", x1: zero, x2: zero, y1: M.top, y2: M.top + sorted.length * rowH }));
+  fig.appendChild(svg);
+}
+
 /* ── tables: the path to every value without hovering ───────────── */
 function drawTable(table, cols, rows) {
   table.textContent = "";
@@ -746,10 +1099,30 @@ async function load({ keepSymbol = true } = {}) {
     renderTiles(cov);
     renderPriceCard();
     renderReturnsCard();
+    // The council is independent of the price window: agents read the whole
+    // available history and the point-in-time archive, not the chart's slice.
+    // So it is fetched separately and a window change doesn't re-run it.
+    await loadCouncil();
   } catch (err) {
     showError(err);
   } finally {
     setStale(false);
+  }
+}
+
+async function loadCouncil() {
+  if (!state.symbol) return;
+  const host = el("council-rows");
+  host.classList.add("stale");
+  try {
+    renderCouncil(await getJSON(`/api/council/${encodeURIComponent(state.symbol)}`));
+  } catch (err) {
+    host.textContent = "";
+    const p = el2("div", "msg", "Could not load the council: " + err.message);
+    host.appendChild(p);
+    console.error(err);
+  } finally {
+    host.classList.remove("stale");
   }
 }
 
@@ -811,10 +1184,46 @@ el("symbol").addEventListener("change", async (e) => {
     const data = await getJSON(`/api/bars/${encodeURIComponent(state.symbol)}?months=${state.months}`);
     state.bars = data.bars;
     renderPriceCard();
+    await loadCouncil();
   } catch (err) {
     showError(err);
   } finally {
     setStale(false);
+  }
+});
+
+// The universe sweep runs 20 councils, so it is on demand rather than on load
+// — a page that takes half a second longer to appear for a chart nobody asked
+// for is a worse page.
+el("load-universe").addEventListener("click", async () => {
+  const button = el("load-universe");
+  const fig = el("universe-fig");
+  button.disabled = true;
+  const original = button.textContent;
+  button.textContent = "Running…";
+  try {
+    state.universe = await getJSON("/api/council");
+    drawUniverseStance(fig, state.universe);
+    drawTable(el("universe-table"), [
+      { label: "Symbol", get: (r) => r.symbol },
+      { label: "Sector", get: (r) => r.sector },
+      { label: "Net stance", get: (r) => fmtPct(r.net_weight_pct) },
+      { label: "Long wt", get: (r) => r.long_weight_pct.toFixed(2) + "%" },
+      { label: "Short wt", get: (r) => r.short_weight_pct.toFixed(2) + "%" },
+      { label: "Long", get: (r) => String(r.tally.long) },
+      { label: "Short", get: (r) => String(r.tally.short) },
+      { label: "Flat", get: (r) => String(r.tally.flat) },
+      { label: "Abstained", get: (r) => String(r.tally.abstained) },
+    ], [...state.universe].sort((a, b) => b.net_weight_pct - a.net_weight_pct));
+    el("universe-table-wrap").hidden = false;
+    button.textContent = "Re-run all 20";
+  } catch (err) {
+    fig.textContent = "";
+    fig.appendChild(el2("div", "msg", "Sweep failed: " + err.message));
+    button.textContent = original;
+    console.error(err);
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -830,6 +1239,7 @@ window.addEventListener("resize", () => {
     drawPrice(el("price-fig"), state.bars, state.chartType);
     drawVolume(el("volume-fig"), state.bars);
     drawReturns(el("returns-fig"), state.symbols);
+    if (state.universe) drawUniverseStance(el("universe-fig"), state.universe);
   }, 140);
 });
 

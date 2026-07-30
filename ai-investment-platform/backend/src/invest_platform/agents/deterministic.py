@@ -232,7 +232,7 @@ class SectorLeadershipBull(DeterministicAgent):
 
         readings = [
             Reading(Signal.SECTOR_TREND, F.RELATIVE_STRENGTH_3M_PCT, rs,
-                    f"outperforming its sector by {rs:+.1f}pp over 3 months"),
+                    f"{rs:+.1f}pp versus its sector over 3 months"),
         ]
         scores = [ramp(rs, weak=RS_FLAT, strong=RS_LEADING)]
         if own is not None:
@@ -259,14 +259,14 @@ class BalanceSheetBull(DeterministicAgent):
 
         readings = [
             Reading(Signal.DEBT_TO_EQUITY, "debt_to_equity", de,
-                    f"debt/equity of {de / 100:.2f}x leaves balance-sheet capacity"),
+                    f"debt/equity of {de / 100:.2f}x"),
         ]
         scores = [ramp(de, weak=DE_CONSERVATIVE, strong=DE_PRISTINE)]
         if payout is not None and payout > 0:
             scores.append(ramp(payout, weak=PAYOUT_STRETCHED, strong=PAYOUT_SAFE))
             readings.append(
                 Reading(Signal.DIVIDEND, "payout_ratio", payout,
-                        f"payout ratio of {payout * 100:.0f}% leaves room to raise it")
+                        f"payout ratio of {payout * 100:.0f}% of earnings")
             )
         return gated_blend(*scores), tuple(readings)
 
@@ -298,7 +298,7 @@ class ValuationRiskBear(DeterministicAgent):
             scores.append(ramp(roe, weak=ROE_STRONG, strong=ROE_WEAK))
             readings.append(
                 Reading(Signal.ROE, "roe", roe,
-                        f"return on equity of only {roe * 100:.1f}% to justify it")
+                        f"return on equity of {roe * 100:.1f}%")
             )
         return gated_blend(*scores), tuple(readings)
 
@@ -345,7 +345,7 @@ class DividendTrapBear(DeterministicAgent):
 
         readings = [
             Reading(Signal.DIVIDEND, "dividend_yield", dy,
-                    f"dividend yield of {dy:.2f}% is high enough to question"),
+                    f"dividend yield of {dy:.2f}%"),
         ]
         # A high yield alone is not a trap; the trap is a high yield the
         # company cannot fund. Payout coverage is the real signal, so it is
@@ -355,13 +355,13 @@ class DividendTrapBear(DeterministicAgent):
             scores.append(ramp(payout, weak=PAYOUT_SAFE, strong=PAYOUT_STRETCHED))
             readings.append(
                 Reading(Signal.DIVIDEND, "payout_ratio", payout,
-                        f"paying out {payout * 100:.0f}% of earnings leaves no cushion")
+                        f"payout ratio of {payout * 100:.0f}% of earnings")
             )
         if de is not None:
             scores.append(ramp(de, weak=DE_ELEVATED, strong=DE_DANGEROUS))
             readings.append(
                 Reading(Signal.DEBT_TO_EQUITY, "debt_to_equity", de,
-                        f"debt/equity of {de / 100:.2f}x competes with the payout")
+                        f"debt/equity of {de / 100:.2f}x")
             )
         return gated_blend(*scores), tuple(readings)
 
@@ -406,7 +406,7 @@ class CrowdingBear(DeterministicAgent):
             scores.append(ramp(pe, weak=PE_RICH, strong=PE_EXTREME))
             readings.append(
                 Reading(Signal.PE_RATIO, "trailing_pe", pe,
-                        f"at {pe:.1f}x, the extension has no valuation support")
+                        f"trades at {pe:.1f}x trailing earnings")
             )
         return gated_blend(*scores), tuple(readings)
 
@@ -424,7 +424,7 @@ class SectorHeadwindBear(DeterministicAgent):
 
         readings = [
             Reading(Signal.SECTOR_TREND, F.RELATIVE_STRENGTH_3M_PCT, rs,
-                    f"lagging its sector by {rs:+.1f}pp over 3 months"),
+                    f"{rs:+.1f}pp versus its sector over 3 months"),
         ]
         scores = [ramp(rs, weak=RS_FLAT, strong=RS_LAGGING)]
         if own is not None:

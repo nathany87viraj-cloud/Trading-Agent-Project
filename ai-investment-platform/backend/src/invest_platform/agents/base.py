@@ -140,6 +140,15 @@ class Reading:
     signal: Signal
     metric: str
     value: Decimal
+    # A plain statement of what the number IS -- never an assertion that the
+    # agent's thesis holds. The distinction matters because a claim is meant to
+    # be checkable, and while the grounding scorer verifies `value`, nothing
+    # verifies this prose. The first draft got it wrong: the valuation bear
+    # rendered "return on equity of only 48.7% to justify it" for GOOGL, where
+    # 48.7% is excellent and the "only" was pure editorial, written on the
+    # assumption the short case held. Directional argument belongs in the
+    # mandate's thesis and in the rationale's verdict, both of which are clearly
+    # the agent's opinion; a claim is where the reader should find facts.
     interpretation: str
 
     def to_claim(self) -> Claim:

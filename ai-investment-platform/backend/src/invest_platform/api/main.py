@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 
 from invest_platform.infrastructure.db import queries
 from invest_platform.infrastructure.db.session import get_connection
+from invest_platform.services import council_service
 
 # The window the ingestion script pulls (backend/scripts/ingest_prices.py).
 # Kept as the default here so the dashboard shows exactly what was ingested.
@@ -87,10 +88,45 @@ def bars(symbol: str, months: int = Query(DEFAULT_MONTHS, ge=1, le=240)) -> dict
     return {"symbol": key, "months": months, "bars": rows}
 
 
+@app.get("/api/council/{symbol}")
+def council(symbol: str) -> dict:
+    """
+    Every deterministic agent's view on one instrument, with its claims.
+
+    14 of the 20 mandates report here; the 6 that need a language model are
+    counted in `tally.awaiting_llm` rather than omitted silently.
+    """
+    key = symbol.strip().upper()
+    conn = get_connection()
+    try:
+        return council_service.run_council(conn, key)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"No instrument {key!r}")
+    finally:
+        conn.close()
+
+
+@app.get("/api/council")
+def council_overview() -> list[dict]:
+    """Net council stance across the whole universe (~500ms for 20 names)."""
+    conn = get_connection()
+    try:
+        return council_service.council_summary(conn)
+    finally:
+        conn.close()
+
+
 # Mounted after the API routes so it can never shadow them.
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/", include_in_schema=False)
 def dashboard() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    # no-store, because a browser that heuristically caches this page will keep
+    # serving an old dashboard after an edit -- which looks exactly like "my
+    # change didn't work" and costs more time than the caching ever saves. The
+    # file is a few tens of KB served from localhost; there is nothing to gain.
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-store, must-revalidate"},
+    )

@@ -447,6 +447,55 @@ the same on a 0.32% dividend yield because the payout ratio was safe. The primar
 signal now gates the result, so a vetoed thesis stays vetoed however good the
 qualifiers look. `test_strong_qualifier_cannot_manufacture_a_thesis` pins it.
 
+### Seeing it — the council on the dashboard
+
+Two cards on http://localhost:8000, backed by `GET /api/council/{symbol}` and
+`GET /api/council`:
+
+- **Council — {SYMBOL}** — all 14 agents as rows, each with a conviction bar
+  (long right, short left, a tick at zero for "no position"), the position size
+  it would propose, and an expandable panel showing its rationale, conviction /
+  confidence / horizon / grounding, and every claim with the archived value
+  behind it. Abstentions stay as visible rows — an omitted agent is invisible,
+  and invisible is indistinguishable from neutral.
+- **Net council stance across the universe** — one diverging bar per
+  instrument, summed long weight minus summed short weight. Click any bar to
+  load that name's full council above. On demand, since it runs 20 councils
+  (~500ms).
+
+The card states **"14 of 20 mandates reporting"** rather than presenting the
+council as complete, and the caveat under it says the missing 6 are *absent from
+the view, not neutral in it*.
+
+**A calibration finding, visible immediately.** The roster is balanced 7 bull /
+7 bear, yet across the universe long views outnumber short 2.3:1 and long weight
+outnumbers short weight 2.6:1 — 17 of 20 names read net long. That is structural,
+not a market call: the bear ramps are simply wider than their bull mirrors, so a
+bear needs a more extreme reading to earn the same conviction.
+
+| Metric | Bull ramp | Bear ramp | |
+|---|---|---|---|
+| P/E | 30 → 10 (span 20) | 28 → 70 (span 42) | bear 2.1× wider |
+| D/E | 60 → 5 (span 55) | 90 → 250 (span 160) | bear 2.9× wider |
+| ROE | 0.05 → 0.30 (span 0.25) | 0.18 → 0.02 (span 0.16) | bull wider |
+| Trend | 0 → 12 | −1 → −15 | roughly even |
+
+These thresholds are judgement calls, and the honest way to settle them is the
+predictive leaderboard rather than tuning until the split looks balanced —
+forcing a 50/50 distribution would be fitting the thresholds to a pleasing
+output, which is its own error.
+
+**One thing the dashboard caught that tests didn't.** Claim interpretations
+originally asserted each agent's thesis as fact, so the valuation bear rendered
+*"return on equity of only 48.7% to justify it"* for GOOGL — where 48.7% is
+excellent and the "only" was pure editorial. A `Claim` is the part of an argument
+meant to be checkable, and while the grounding scorer verifies its `value`,
+nothing verifies the prose beside it. All nine such strings are now purely
+factual; directional argument lives in the thesis and the verdict, which are
+plainly the agent's opinion. A visible side effect: mirror pairs now render the
+same fact with opposite verdicts (`+9.0pp versus its sector` → LONG for sector
+leadership, FLAT for sector headwind).
+
 ```bash
 pytest backend/tests/ -q      # 235 tests
 ```
