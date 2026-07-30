@@ -387,8 +387,68 @@ having said nothing.
 and moves inside a ±0.5% band score for neither side rather than handing
 every bull a win on noise.
 
+### The 14 deterministic agents
+
+The council is deliberately **hybrid**: 14 of the 20 mandates reduce to a
+computation over data already in the archive, and only 6 need a language model
+(the four that must read news prose, and the two adversarial ones that must read
+and attack the opposing case). `agents/deterministic.py` implements the 14;
+`build_all()` asserts the two halves exactly partition the roster, so a mandate
+assigned to neither — or both — fails loudly rather than silently producing a
+19-agent council.
+
+This is not a cost compromise. **Deterministic agents cannot hallucinate**: their
+claims are the archive's own numbers, so grounding is 1.0 by construction. That
+makes them a *control group* — their predictive scores measure whether the lens
+works with zero model noise mixed in. If the 6 LLM agents can't beat them, the
+LLM is contributing nothing, which is the most useful thing this council could
+report. They also need no API key, so 14 of the 20 members run today.
+
+Verified across the whole universe — 20 stocks × 14 agents:
+
+```
+views formed: 268   abstentions: 12
+claims checked: 492  verified=492  contradicted=0  unverifiable=0
+grounding score: 1.0
+```
+
+**Three outcomes, not two.** This is the honesty rule of `agents/base.py`:
+
+| Situation | Outcome |
+|---|---|
+| Required input missing | `ABSTAINED` — no view, nothing to score |
+| Data present, no case | `OK` + `FLAT` — a real view: "not here" |
+| Data present, case | `OK` + `LONG`/`SHORT` |
+
+Collapsing the first two corrupts the leaderboard in opposite directions: scoring
+a missing-data abstention as FLAT credits caution the agent never exercised, and
+scoring a genuine "too expensive to be long" as an abstention discards a value
+agent's most common correct call.
+
+All 12 abstentions above are real data absences, and they arrive in **mirror
+pairs** — when a signal is missing, the bull and the bear that share it stand
+aside together. AMZN/TSLA/BRK-B pay no dividend (income + dividend-trap abstain);
+yfinance reports no D/E for JPM, a bank (balance-sheet + leverage abstain); PG
+and XOM are the sole members of their sectors, so there are no peers to measure
+relative strength against (both sector agents abstain).
+
+**Units are the sharp edge here.** yfinance stores `roe` as a ratio (1.41 = 141%)
+and `dividend_yield` as a percent (0.32 = 0.32%) — adjacent metrics on opposite
+scales. Every threshold in `deterministic.py` names its unit for that reason, and
+the grounding scorer flags factor-of-100 mismatches as suspected unit errors
+because this class of bug is otherwise invisible.
+
+**Combining signals: `gated_blend`, not an average.** Each mandate has one signal
+that decides whether its thesis exists and others that only qualify it. Averaging
+them is subtly catastrophic: AAPL at 40.9x earnings scores 0 on cheapness, its
+141% ROE clamps to 1, and the average — 0.5 — put the *value* agent into a
+5%-of-NAV long on the most expensive name in the universe. The income agent did
+the same on a 0.32% dividend yield because the payout ratio was safe. The primary
+signal now gates the result, so a vetoed thesis stays vetoed however good the
+qualifiers look. `test_strong_qualifier_cannot_manufacture_a_thesis` pins it.
+
 ```bash
-pytest backend/tests/ -q      # 199 tests
+pytest backend/tests/ -q      # 235 tests
 ```
 
 ## What's next
