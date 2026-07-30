@@ -84,3 +84,88 @@ CREATE TABLE IF NOT EXISTS price_bars (
 -- which is what every query in scripts/query_examples.py does.
 CREATE INDEX IF NOT EXISTS idx_price_bars_instrument_ts
     ON price_bars (instrument_id, ts);
+
+
+-- ────────────────────────────────────────────────────────────────────────
+-- Fundamentals and news: the point-in-time tables.
+--
+-- The header comment above says point-in-time machinery was "out of scope
+-- here on purpose, not by oversight" because price bars don't get restated.
+-- Fundamentals and news are the exact case it was deferring, so the
+-- discipline arrives with them.
+--
+-- THREE different timestamps matter, and conflating any two of them is how
+-- a backtest quietly starts cheating:
+--
+--   period_end   the fiscal period the figure describes (Q2 FY26)
+--   reported_at  when the company published it -- the EARLIEST moment a
+--                trader could have acted on it
+--   retrieved_at when WE fetched it and could first have used it
+--
+-- yfinance's `.info` endpoint returns a CURRENT SNAPSHOT with no history:
+-- there is no way to ask what AAPL's trailing P/E was on 2025-03-14, and
+-- the payload carries neither period_end nor reported_at. That is a hard
+-- limitation of the source, not something a schema can fix, and it has one
+-- unavoidable consequence:
+--
+--   *** An as-of query MUST filter on retrieved_at, never on period_end. ***
+--
+-- Filtering on period_end would let today's P/E answer a question dated
+-- last year -- textbook look-ahead bias, and precisely what
+-- MarketContext.__post_init__ raises on. So period_end and reported_at are
+-- declared here (a provider that supplies them, e.g. Sharadar or Polygon,
+-- should populate them) but remain NULL for yfinance rows, and the
+-- as-of-gated read path ignores them. The practical upshot: every ingest
+-- run appends a new dated observation, so the archive becomes genuinely
+-- backtestable going FORWARD from the first run -- but it can never be
+-- backfilled from this source. Debates scored against history before that
+-- first run would be scored on data that did not exist yet.
+
+-- A tall (metric-per-row) table rather than one column per ratio. Metrics
+-- get added, renamed, and dropped as coverage changes, and a wide table
+-- would need a migration each time; more importantly a wide row implies
+-- every metric was observed together, which isn't true -- yfinance omits
+-- fields per-symbol, and a NULL column can't distinguish "not reported"
+-- from "we didn't ask".
+CREATE TABLE IF NOT EXISTS fundamentals (
+    instrument_id  TEXT NOT NULL REFERENCES instruments(id),
+    metric         TEXT NOT NULL,   -- 'trailing_pe', 'debt_to_equity', 'roe', ...
+    value          REAL,            -- NULL = the provider had no value for it
+    unit           TEXT,            -- 'ratio' | 'pct' | 'usd' | 'x'
+    period_end     TEXT,            -- ISO date; NULL from yfinance (see above)
+    reported_at    TEXT,            -- ISO-8601 UTC; NULL from yfinance (see above)
+    retrieved_at   TEXT NOT NULL,   -- ISO-8601 UTC; the only safe as-of key
+    source         TEXT NOT NULL,   -- 'yfinance'
+    -- retrieved_at is part of the key so re-running ingestion APPENDS a new
+    -- observation instead of overwriting the last one. That is the opposite
+    -- of price_bars' upsert-in-place, and deliberately so: a bar for a past
+    -- day is a fact that doesn't change, whereas a fundamentals snapshot is
+    -- only "what the provider said at that moment". Overwriting would
+    -- destroy exactly the history that makes an honest backtest possible.
+    PRIMARY KEY (instrument_id, metric, retrieved_at)
+);
+
+-- The as-of lookup: "latest observation per metric, as known at date D."
+CREATE INDEX IF NOT EXISTS idx_fundamentals_asof
+    ON fundamentals (instrument_id, metric, retrieved_at DESC);
+
+CREATE TABLE IF NOT EXISTS news_items (
+    id             TEXT PRIMARY KEY,   -- provider's own id, so re-ingest dedupes
+    instrument_id  TEXT NOT NULL REFERENCES instruments(id),
+    published_at   TEXT NOT NULL,      -- ISO-8601 UTC; the as-of key for news
+    title          TEXT NOT NULL,
+    publisher      TEXT,
+    url            TEXT,
+    summary        TEXT,
+    content_type   TEXT,               -- 'STORY' | 'VIDEO' | ...
+    retrieved_at   TEXT NOT NULL,
+    source         TEXT NOT NULL
+);
+
+-- News has a real publication timestamp, so unlike fundamentals it can be
+-- gated on published_at -- that IS the moment the information became
+-- public. retrieved_at still matters as a floor: an item published before
+-- we started collecting was never in our archive at that time, so a
+-- backtest gated only on published_at would imply coverage we never had.
+CREATE INDEX IF NOT EXISTS idx_news_instrument_published
+    ON news_items (instrument_id, published_at DESC);

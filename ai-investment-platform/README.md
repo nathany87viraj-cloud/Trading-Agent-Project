@@ -309,6 +309,88 @@ pytest backend/tests/unit/ -v
 proving NAV reconciles to the cent under both zero-cost and realistic
 slippage/commission scenarios.
 
+## 8. Phase 3 (in progress) — the 20-agent council
+
+The council from ARCHITECTURE.md section 1.1: 20 agents, 10 arguing the long
+case and 10 the short case, scored on how accurate they turn out to be.
+Four pieces of it exist so far, and **none of them call an LLM yet** — that
+part comes next and needs an `ANTHROPIC_API_KEY`.
+
+### The point-in-time archive
+
+```bash
+python backend/scripts/ingest_fundamentals.py
+```
+
+Pulls P/E, D/E, ROE, dividend yield, payout, P/B, margins, revenue growth,
+beta and market cap for all 20 names, plus recent news, into two new tables.
+
+**Read the comment block above `fundamentals` in `schema.sql` before relying
+on any of this.** The short version: yfinance's fundamentals and news are
+*current snapshots with no history*. You cannot ask what AAPL's P/E was on a
+past date. So:
+
+- Every run **appends** a dated observation rather than overwriting
+  (the opposite of `ingest_prices.py`, deliberately). Run it daily and you
+  accumulate a genuine point-in-time archive.
+- That archive is only honest **going forward from your first run**. It can
+  never be backfilled. A debate scored against a date before that run would
+  be scored on data that didn't exist yet — the look-ahead bias
+  `MarketContext` already raises on.
+- An as-of query must filter on `retrieved_at`, never on the fiscal period.
+  `period_end` and `reported_at` are in the schema for a provider that
+  supplies them (Sharadar, Polygon); they stay NULL for yfinance.
+
+### The roster — `config/roster.py`
+
+The deliberate parallel to `universe.py`: that file says which 20 stocks,
+this one says which 20 agents. Each mandate declares the `Signal`s it may
+argue from, and **no two agents on the same side may share a signal set** —
+enforced at import, not just intended. Ten identical bulls reading the same
+P/E don't decorrelate; they fail together, and unanimous agreement then looks
+like strong evidence when it's one opinion counted twenty times. Bull/bear
+mirror pairs *do* share signals on purpose — that's the two sides reading the
+same number and genuinely disagreeing about it.
+
+### Two rounds, because "independent" and "debating" conflict
+
+Taken literally those two requirements contradict each other — a debate needs
+to see the opposing case. `DebateRound` splits them: `OPENING` is written in
+total isolation (enforced — an opening that names peers it responded to is
+rejected at construction), and `REBUTTAL` is the only round that sees the
+other side.
+
+### Scoring — `domain/scoring/`
+
+Two separate scores, never blended, because only one is available immediately:
+
+**Grounding** (`grounding.py`) — did the agent's numbers match the archive?
+Available the instant an argument exists. Agents emit structured `Claim`s
+rather than prose, so a fabricated figure is a measured quantity instead of
+something a reader might happen to notice. Three anti-flattery properties:
+unverifiable claims move the score in neither direction (an agent whose
+claims can't all be checked gets `score=None`, not a perfect one); tolerance
+is *relative*, so "about 41x" for 40.9431 passes; sign errors and
+percent-vs-fraction unit bugs fail regardless of tolerance.
+
+**Predictive** (`predictive.py`) — was the call right, at the confidence
+claimed? Uses a Brier score, not a hit rate, because a hit rate treats
+conviction 0.51 and 0.99 as the same call — so the cheapest way to top the
+leaderboard would be to claim maximum conviction on everything, which is
+exactly what the aggregator sizes positions by. Brier is a *proper* scoring
+rule: overstating conviction loses more when wrong than it gains when right,
+so honesty is the optimal strategy. Reported as `skill = 1 − 4·brier`, where
+**0.0 means "no better than a coin flip"** and negative means worse than
+having said nothing.
+
+`PENDING` is a real state: a 30-day call has no predictive score for 30 days,
+and moves inside a ±0.5% band score for neither side rather than handing
+every bull a win on noise.
+
+```bash
+pytest backend/tests/ -q      # 199 tests
+```
+
 ## What's next
 
 Not in this chat's scope, but the natural follow-ups per

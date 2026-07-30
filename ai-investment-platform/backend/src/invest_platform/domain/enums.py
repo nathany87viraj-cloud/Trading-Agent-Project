@@ -178,3 +178,103 @@ class RiskVerdict(str, Enum):
     APPROVED = "APPROVED"
     CLIPPED = "CLIPPED"
     REJECTED = "REJECTED"
+
+
+class DebateStance(str, Enum):
+    """
+    Which side of the council an agent argues from.
+
+    A stance is ASSIGNED, not discovered: a BULL agent's job is to build the
+    strongest honest long case and a BEAR's the strongest honest short case,
+    which is what makes the debate adversarial by construction rather than
+    by luck. This is the mechanism behind `AgentFamily.ADVERSARIAL`'s reason
+    for existing (fighting groupthink), generalized to the whole roster.
+
+    Note what a stance is NOT: it is not a prediction, and it does not
+    exempt an agent from being scored. A BULL that argues a weak long case
+    on hallucinated numbers scores badly on grounding, and a BULL whose long
+    case turns out wrong scores badly on prediction. Assigning the side
+    removes the agent's freedom to hedge, not its accountability.
+    """
+
+    BULL = "BULL"
+    BEAR = "BEAR"
+
+
+class DebateRound(str, Enum):
+    """
+    Which pass of the debate produced an argument.
+
+    `OPENING` is written in total isolation -- the agent sees the market
+    context and nothing else, no peer output of any kind. `REBUTTAL` is the
+    only round where an agent sees the opposing side's openings.
+
+    This two-round split exists because "the agents run independently" and
+    "the agents debate each other" are contradictory taken literally: a
+    debate requires seeing the opposing case. Splitting them preserves both
+    properties honestly -- round 1 gives genuinely uncontaminated reasoning
+    (20 independent reads of the same evidence), round 2 gives real
+    argument. Scoring keeps them apart for the same reason: an opening is
+    evidence of independent skill, a rebuttal is evidence of responsiveness,
+    and averaging the two would hide which one an agent is good at.
+    """
+
+    OPENING = "OPENING"
+    REBUTTAL = "REBUTTAL"
+
+
+class Signal(str, Enum):
+    """
+    The evidence categories an argument may be built on, and the axes agent
+    accuracy is attributed across.
+
+    This is the list the council is held to: every mandate declares which of
+    these it is allowed to lean on (see `config/roster.py`), and every claim
+    an agent makes is tagged with one. That tagging is what turns a
+    leaderboard into something diagnostic -- not just "agent 7 was right"
+    but "arguments grounded in PRICE_TREND beat arguments grounded in
+    PE_RATIO this quarter", which is the finding that actually changes how
+    the council is weighted.
+    """
+
+    NEWS = "NEWS"
+    PRICE_TREND = "PRICE_TREND"
+    PE_RATIO = "PE_RATIO"
+    DEBT_TO_EQUITY = "DEBT_TO_EQUITY"
+    ROE = "ROE"
+    DIVIDEND = "DIVIDEND"
+    SECTOR_TREND = "SECTOR_TREND"
+
+
+class ClaimVerdict(str, Enum):
+    """
+    The outcome of checking one numeric claim against the archive.
+
+    `UNVERIFIABLE` is deliberately not a failure. An agent citing a metric
+    the database has no observation for has not lied -- it has cited
+    something we cannot check -- and lumping that in with `CONTRADICTED`
+    would punish honest citation of thin coverage exactly as hard as
+    fabrication. The grounding score keeps them in separate buckets for
+    that reason (see `domain/scoring/grounding.py`).
+    """
+
+    VERIFIED = "VERIFIED"
+    CONTRADICTED = "CONTRADICTED"
+    UNVERIFIABLE = "UNVERIFIABLE"
+
+
+class ScoreStatus(str, Enum):
+    """
+    Whether a score can be computed yet.
+
+    Grounding is always available the moment an argument exists -- the
+    claims can be checked immediately. Prediction cannot: an agent with a
+    30-day horizon has no predictive score for 30 days, and reporting a
+    provisional one from partial elapsed time would reward whichever side
+    the first few sessions happened to favour. `PENDING` is that honest
+    "not yet", and it is a first-class state rather than a null.
+    """
+
+    AVAILABLE = "AVAILABLE"
+    PENDING = "PENDING"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
