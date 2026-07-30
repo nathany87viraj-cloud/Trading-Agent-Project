@@ -1,24 +1,22 @@
-# Runtime dependencies for SERVING the dashboard.
+# Runtime dependencies for SERVING the dashboard. Vercel installs this file.
 #
-# Vercel installs this file at build time, so it deliberately lists only what
-# the read path needs: FastAPI and its server. yfinance and pandas are NOT here
-# -- nothing under invest_platform.api, .agents, .services, or .domain imports
-# them, and they add ~100MB to a bundle that has a size limit.
+# Deliberately plain PyPI packages with NO editable local install. An
+# `-e ./backend` line here fails on Vercel: its installer resolves the relative
+# path against the repository root *and* applies the configured Root Directory,
+# producing a doubled path --
 #
-# For local development this is also the right default: `pip install -r
-# requirements.txt` gives you a working dashboard and the full test suite
-# without pulling in the data-science stack.
+#     Distribution not found at: file:///vercel/path0/ai-investment-platform/ai-investment-platform/backend
 #
-# To ingest data (backend/scripts/ingest_*.py), install the extra as well:
+# The install is not needed anyway. `api/index.py` puts `backend/src` on
+# sys.path directly, so imports resolve whether or not the package was ever
+# installed -- which is also why a build that silently skipped the install
+# would still work rather than failing at cold start.
 #
-#     pip install -e './backend[ingest]'
+# yfinance and pandas are NOT here: nothing in the read path imports them, and
+# they add ~100MB to a bundle with a size limit.
 #
-# and for the test runner:
-#
-#     pip install -e './backend[dev]'
-#
-# "Editable" (-e) means changes to backend/src/ take effect immediately without
-# reinstalling -- normal for a package you're actively developing. The deployed
-# function does not rely on the install succeeding: api/index.py puts
-# backend/src on sys.path directly.
--e ./backend
+# NOTE: this list duplicates the runtime deps in backend/pyproject.toml. Keep
+# them in step -- pyproject is the source of truth for anyone installing the
+# package; this file is what the deployed function actually gets.
+fastapi>=0.110
+uvicorn[standard]>=0.27

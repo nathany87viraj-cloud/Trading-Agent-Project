@@ -41,13 +41,18 @@ source .venv/bin/activate      # macOS/Linux
 # .venv\Scripts\activate       # Windows
 
 # Install this project's dependencies
-pip install -r requirements.txt
+pip install -e './backend[ingest,dev]'
 ```
 
 That last command does two things: it installs `backend/` itself as an
-**editable package** (so `import invest_platform` works from anywhere),
-and it pulls in the two things that package depends on — `yfinance` (talks
-to Yahoo Finance) and `pandas` (used for the query examples).
+**editable package** (so `import invest_platform` works from anywhere), and
+the `[ingest,dev]` extras pull in `yfinance` (talks to Yahoo Finance),
+`pandas` (used by the adapter and the query examples), and `pytest`.
+
+Note it is **not** `pip install -r requirements.txt`. That file holds only
+what the *deployed* dashboard needs to serve — FastAPI and uvicorn, no
+data-science stack and no editable install, both of which break a serverless
+build. See *Dependencies: what installs where* in section 9.
 
 You'll need to run `source .venv/bin/activate` again in any new terminal
 tab before running these scripts.
@@ -537,12 +542,42 @@ because the live database runs in WAL mode and a plain copy can silently ship
 without its newest rows — then verifies row counts in the copy before declaring
 success.
 
-### Why the runtime dependencies were split
+### Dependencies: what installs where
 
-`backend/pyproject.toml` moved `yfinance` and `pandas` into an `[ingest]` extra.
-Nothing in `api/`, `agents/`, `services/`, or `domain/` imports them — only the
-adapter and the ingest scripts do — and they add ~100MB to a bundle that has a
-size limit. Local ingestion needs `pip install -e './backend[ingest]'`.
+`requirements.txt` lists **plain PyPI packages only** — no `-e ./backend`. An
+editable local install breaks on Vercel: its installer resolves the relative
+path against the repo root *and* applies the configured Root Directory, giving
+a doubled path (`.../ai-investment-platform/ai-investment-platform/backend`)
+and a hard build failure. The install isn't needed anyway — `api/index.py` puts
+`backend/src` on `sys.path` directly.
+
+`backend/pyproject.toml` also moved `yfinance` and `pandas` into an `[ingest]`
+extra. Nothing in `api/`, `agents/`, `services/`, or `domain/` imports them, and
+they add ~100MB to a bundle with a size limit.
+
+So for **local development**, install the package explicitly rather than relying
+on `requirements.txt`:
+
+```bash
+pip install -e './backend[ingest,dev]'    # package + yfinance/pandas + pytest
+```
+
+### Verifying against a genuinely clean environment
+
+`requirements.txt` + `PYTHONPATH` is easy to "verify" from a venv that already
+has the package installed — which proves nothing about the deploy. To reproduce
+what Vercel actually does:
+
+```bash
+python3 -m venv /tmp/clean && /tmp/clean/bin/pip install -r requirements.txt
+chmod -R a-w backend/data/snapshot
+INVEST_DATA_DIR=data/snapshot INVEST_DB_READONLY=1 PYTHONPATH=. \
+  /tmp/clean/bin/uvicorn api.index:app --port 8012
+chmod -R u+w backend/data/snapshot   # afterwards, or the next snapshot fails
+```
+
+No editable install, no package on the path except via `api/index.py`, and a
+read-only data directory.
 
 ### Read-only database handling
 
