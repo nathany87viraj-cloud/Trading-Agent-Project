@@ -23,15 +23,25 @@ Usage (from the repo root, with the venv active):
 """
 from __future__ import annotations
 
+import argparse
 import sqlite3
 import sys
+from datetime import date
 from pathlib import Path
 
 from invest_platform.config.settings import DATA_DIR, DB_PATH
 from invest_platform.infrastructure.db.session import get_connection
+from invest_platform.utils.dates import months_before
 
 SNAPSHOT_DIR = DATA_DIR / "snapshot"
 SNAPSHOT_PATH = SNAPSHOT_DIR / "platform.db"
+
+# The working database holds full history (back to 1976) for the backtest. The
+# dashboard never asks for more than 23 months, so shipping five decades to a
+# serverless host would be ~116MB of bundle and git history to serve a window
+# nobody requests. 36 months keeps comfortable headroom above the widest
+# dashboard window without carrying the backtest archive along.
+DEFAULT_SNAPSHOT_MONTHS = 36
 
 
 def _counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -45,6 +55,14 @@ def _counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--months", type=int, default=DEFAULT_SNAPSHOT_MONTHS,
+        help=f"price history to keep (default {DEFAULT_SNAPSHOT_MONTHS}); "
+             f"0 keeps everything",
+    )
+    args = parser.parse_args()
+
     if not DB_PATH.exists():
         sys.exit(
             f"No database at {DB_PATH}. Run init_db.py and the ingest scripts first."
@@ -62,6 +80,26 @@ def main() -> None:
     finally:
         source.close()
 
+    # Trim inside the copy, never the source: the working database's deep
+    # history is what the backtest runs on, and a snapshot script that quietly
+    # deleted it would be catastrophic and hard to notice.
+    cutoff = None
+    if args.months > 0:
+        cutoff = months_before(date.today(), args.months).isoformat()
+        trim = sqlite3.connect(SNAPSHOT_PATH)
+        try:
+            trim.execute("DELETE FROM price_bars WHERE ts < ?", (cutoff,))
+            # Backtest results are a working artifact of the deep archive and
+            # have no meaning against a trimmed one -- ship the data, not the
+            # analysis.
+            trim.execute("DELETE FROM agent_predictions")
+            trim.commit()
+            # Reclaim the freed pages; without this the file stays full size.
+            trim.execute("VACUUM")
+            trim.commit()
+        finally:
+            trim.close()
+
     # Verify the copy independently rather than trusting the write. A snapshot
     # that is short a table is the kind of thing you would otherwise discover
     # from a deployed dashboard rendering zeros.
@@ -69,11 +107,20 @@ def main() -> None:
     try:
         after = _counts(check)
         journal = check.execute("PRAGMA journal_mode").fetchone()[0]
+        oldest = check.execute("SELECT MIN(ts) FROM price_bars").fetchone()[0]
     finally:
         check.close()
 
-    if after != before:
-        sys.exit(f"Snapshot mismatch — source {before}, snapshot {after}")
+    # Everything except price_bars must survive intact; price_bars is expected
+    # to shrink, so it is checked against the cutoff rather than the source.
+    for table in ("instruments", "fundamentals", "news_items"):
+        if after[table] != before[table]:
+            sys.exit(
+                f"Snapshot lost rows from {table}: "
+                f"source {before[table]}, snapshot {after[table]}"
+            )
+    if after["price_bars"] == 0:
+        sys.exit(f"Snapshot has no price bars — is the cutoff ({cutoff}) in the future?")
 
     # A snapshot left in WAL mode would need a -shm sidecar it cannot create on
     # a read-only mount. VACUUM INTO produces a rollback-journal file; assert it.
@@ -84,6 +131,10 @@ def main() -> None:
     live_mb = DB_PATH.stat().st_size / 1_000_000
     print(f"Snapshot written: {SNAPSHOT_PATH}")
     print(f"  {live_mb:.1f} MB live -> {size_mb:.1f} MB snapshot (journal: {journal})")
+    if cutoff:
+        print(f"  price history trimmed to {args.months} months (from {cutoff});"
+              f" oldest bar kept: {oldest[:10] if oldest else 'n/a'}")
+        print(f"  {before['price_bars']:,} bars live -> {after['price_bars']:,} shipped")
     for table, count in after.items():
         print(f"  {table:16s} {count:,}")
     print()

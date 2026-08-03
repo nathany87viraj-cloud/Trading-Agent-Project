@@ -88,11 +88,19 @@ def main() -> None:
         print("             agent's own hit rate. Distance from `skill` is miscalibration:")
         print("             conviction is signal STRENGTH, and Brier reads it as a")
         print("             PROBABILITY of being right. They are not the same quantity.")
+        # Derived from the run, not hardcoded: this caveat was written when the
+        # archive held 23 months and silently kept claiming so after the archive
+        # grew to five decades. A caveat that contradicts its own output is
+        # worse than none.
+        span = conn.execute(
+            "SELECT MIN(as_of), MAX(as_of) FROM agent_predictions WHERE run_id = ?",
+            (result["run_id"],),
+        ).fetchone()
         print()
+        print(f"Span: {span[0][:10]} to {span[1][:10]}.")
         print("Read with care: forward windows from adjacent as-of dates overlap heavily,")
-        print("so the sample counts measure coverage, not independent observations. This")
-        print("is also a single 23-month regime — a rising one — and trend-following")
-        print("lenses are exactly the kind that look different in a falling market.")
+        print("so the sample counts measure coverage, not independent observations —")
+        print("the effective sample is far smaller than n suggests.")
     finally:
         conn.close()
 
