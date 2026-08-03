@@ -169,3 +169,66 @@ CREATE TABLE IF NOT EXISTS news_items (
 -- backtest gated only on published_at would imply coverage we never had.
 CREATE INDEX IF NOT EXISTS idx_news_instrument_published
     ON news_items (instrument_id, published_at DESC);
+
+
+-- ────────────────────────────────────────────────────────────────────────
+-- Agent predictions and their resolution.
+--
+-- Until this table existed the council was entirely ephemeral: every
+-- dashboard request recomputed it and threw the result away, which meant the
+-- predictive scorer in domain/scoring/predictive.py could never run. You
+-- cannot resolve a prediction you did not record.
+--
+-- ONE table with nullable resolution columns, rather than a predictions table
+-- plus a scores table. A prediction and its resolution are the same fact at
+-- two points in time, and the split would need a join on every read to answer
+-- the only question anyone asks ("how did this agent do?"). The NULLs are
+-- meaningful rather than missing data: they are precisely the ScoreStatus
+-- PENDING state -- a call whose horizon has not elapsed.
+--
+-- Serves both paths:
+--   backtest  -- the future is already in price_bars, so a run writes the
+--                prediction and its resolution in one pass
+--   live      -- a cycle writes the prediction; a later job fills in the
+--                resolution once enough sessions have passed
+CREATE TABLE IF NOT EXISTS agent_predictions (
+    id                TEXT PRIMARY KEY,
+    -- Groups the rows written by one backtest or one live cycle, so a run can
+    -- be compared, superseded, or deleted as a unit.
+    run_id            TEXT NOT NULL,
+    run_kind          TEXT NOT NULL,          -- 'BACKTEST' | 'LIVE'
+    agent_key         TEXT NOT NULL,
+    instrument_id     TEXT NOT NULL REFERENCES instruments(id),
+    -- The knowledge time the agent was given. Everything it saw was gated on
+    -- this; everything after it is the outcome, never an input.
+    as_of             TEXT NOT NULL,
+
+    -- The view, mirroring AgentRecommendation.
+    status            TEXT NOT NULL,          -- OK | ABSTAINED | FAILED | TIMEOUT
+    direction         TEXT,                   -- LONG | SHORT | FLAT
+    conviction        REAL,
+    confidence        REAL,
+    horizon_days      INTEGER,
+    target_weight_pct REAL,
+
+    -- Resolution. NULL means the horizon has not elapsed yet.
+    resolved_at        TEXT,
+    forward_return_pct REAL,
+    sessions_elapsed   INTEGER,
+    directional_hit    INTEGER,                -- 0/1 stand-in for BOOLEAN
+    brier              REAL,
+    score_status       TEXT,                   -- AVAILABLE | PENDING | NOT_APPLICABLE
+
+    -- One prediction per agent per instrument per moment, per run. Re-running
+    -- a backtest with the same run_id overwrites rather than double-counting,
+    -- which would otherwise silently inflate every sample size below.
+    UNIQUE (run_id, agent_key, instrument_id, as_of)
+);
+
+-- The leaderboard query: every resolved call for one agent.
+CREATE INDEX IF NOT EXISTS idx_predictions_agent
+    ON agent_predictions (agent_key, score_status);
+
+-- The resolver's query: find predictions whose horizon may now have elapsed.
+CREATE INDEX IF NOT EXISTS idx_predictions_pending
+    ON agent_predictions (score_status, as_of);
