@@ -382,3 +382,125 @@ def leaderboard(conn: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             }
         )
     return sorted(out, key=lambda x: (x["skill"] is None, -(x["skill"] or 0)))
+
+
+# ── council-level scoring ────────────────────────────────────────────────
+#
+# Everything above scores individual agents. This scores what the council
+# ACTUALLY RECOMMENDS -- the consensus verdict after aggregation -- which is a
+# different and more honest question. An agent's hit rate says nothing about
+# the system's, because consensus only acts when a supermajority agrees, so it
+# trades a fraction of the opportunities and a different subset of them.
+#
+# This is the number a dashboard may show as "how often the council has been
+# right". Anything else on that label would be a per-agent statistic wearing a
+# system-level name.
+
+def run_council_backtest(
+    conn: sqlite3.Connection,
+    *,
+    stride_sessions: int = 5,
+    warmup_sessions: int = F.SESSIONS_12M,
+    threshold: Decimal | None = None,
+    min_voters: int | None = None,
+) -> dict[str, Any]:
+    """
+    Score the council's consensus verdicts against what happened next.
+
+    Uses only backtestable (price-derived) agents, for the same reason the
+    per-agent backtest does: the archive holds fundamentals as a current
+    snapshot, so including those lenses would score a past decision on figures
+    it could not have seen.
+
+    The horizon is the mean horizon of the agents on the winning side -- a
+    verdict carried by momentum agents resolves on a momentum clock, one
+    carried by sector agents on a slower one.
+    """
+    from invest_platform.domain import aggregation
+
+    kwargs: dict[str, Any] = {}
+    if threshold is not None:
+        kwargs["threshold"] = threshold
+    if min_voters is not None:
+        kwargs["min_voters"] = min_voters
+
+    selected = backtestable_agents()
+    for agent in selected:
+        assert_backtestable(agent)
+    series = load_series(conn)
+
+    buckets: dict[str, list[tuple[bool, float]]] = {}
+    baseline_hits: list[bool] = []
+    verdicts = 0
+    flats = 0
+
+    for target in series:
+        for pos in range(warmup_sessions, len(target.bars), stride_sessions):
+            as_of = target.bars[pos].ts
+            history = target.upto(pos)
+            technical = F.compute_technical_features(history)
+            peers = _peer_stats(
+                target, series, as_of.date().isoformat(), technical.get(F.RETURN_3M_PCT)
+            )
+            context = MarketContext(
+                as_of=as_of, instrument_id=target.instrument_id,
+                symbol=target.symbol, price_bars=history,
+                technical_features=technical, peer_stats=peers,
+            )
+
+            recs, horizons = [], {}
+            for agent in selected:
+                rec = agent.evaluate(context).recommendation
+                recs.append(rec)
+                horizons[agent.key] = agent.horizon_days
+
+            consensus = aggregation.aggregate(recs, **kwargs)
+            if not consensus.acted:
+                flats += 1
+                continue
+
+            winning = [
+                r for r in recs
+                if r.status == RecommendationStatus.OK and r.direction == consensus.direction
+            ]
+            horizon = round(sum(horizons[r.agent_key] for r in winning) / len(winning))
+            forward, elapsed = target.forward_return_pct(pos, horizon)
+            if forward is None or elapsed < horizon:
+                continue
+
+            hit = forward > 0 if consensus.direction == Direction.LONG else forward < 0
+            # Whether the window rose at all, regardless of what the council
+            # said. This is the always-long baseline over the SAME windows --
+            # without it an accuracy figure is unfalsifiable, because a number
+            # like 55% reads as skill until you notice the market rose in 62%
+            # of the periods being scored.
+            baseline_hits.append(forward > 0)
+            verdicts += 1
+            # Bucketed by how much of the council agreed, so a reader can see
+            # whether stronger agreement actually means a better call.
+            key = f"{int(float(consensus.agreement) * 100)}%"
+            buckets.setdefault(key, []).append((hit, forward))
+
+    resolved = [x for rows in buckets.values() for x in rows]
+    by_agreement = [
+        {
+            "agreement": k,
+            "n": len(rows),
+            "accuracy": sum(1 for hit, _ in rows if hit) / len(rows),
+            "avg_return_pct": sum(r for _, r in rows) / len(rows),
+        }
+        for k, rows in sorted(buckets.items())
+    ]
+    baseline = (sum(baseline_hits) / len(baseline_hits)) if baseline_hits else None
+    accuracy = (sum(1 for hit, _ in resolved if hit) / len(resolved)) if resolved else None
+    return {
+        "verdicts_resolved": len(resolved),
+        "flat_opportunities": flats,
+        # The comparison that makes `accuracy` mean something.
+        "baseline_accuracy": baseline,
+        "edge_vs_baseline": (accuracy - baseline) if (accuracy and baseline) else None,
+        "accuracy": (sum(1 for hit, _ in resolved if hit) / len(resolved)) if resolved else None,
+        "avg_return_pct": (sum(r for _, r in resolved) / len(resolved)) if resolved else None,
+        "by_agreement": by_agreement,
+        "agents": [a.key for a in selected],
+    }
