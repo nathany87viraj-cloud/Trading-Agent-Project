@@ -32,7 +32,9 @@ def conn():
 @pytest.fixture(scope="module")
 def cycle(conn):
     """One full cycle, shared — it is read-only with respect to the database."""
-    return orch.run_cycle(conn, symbols=["AAPL", "MSFT", "NVDA", "TSLA", "XOM", "JNJ"])
+    return orch.run_cycle(
+        conn, symbols=["AAPL", "MSFT", "NVDA", "TSLA", "XOM", "JNJ"], persist=False
+    )
 
 
 class TestPipeline:
@@ -83,17 +85,17 @@ class TestSafety:
             cash_balance=Money(Decimal("1000")),
         )
         with pytest.raises(NotImplementedError, match="paper trading only"):
-            orch.run_cycle(conn, portfolio=live, symbols=["AAPL"])
+            orch.run_cycle(conn, portfolio=live, symbols=["AAPL"], persist=False)
 
     def test_paper_portfolio_helper_is_always_paper(self) -> None:
         assert orch.paper_portfolio().mode == ExecutionMode.PAPER
 
     def test_naive_as_of_is_refused(self, conn) -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
-            orch.run_cycle(conn, as_of=datetime(2026, 1, 1), symbols=["AAPL"])
+            orch.run_cycle(conn, as_of=datetime(2026, 1, 1), symbols=["AAPL"], persist=False)
 
     def test_execute_false_stops_before_the_broker(self, conn) -> None:
-        result = orch.run_cycle(conn, symbols=["AAPL", "MSFT", "NVDA"], execute=False)
+        result = orch.run_cycle(conn, symbols=["AAPL", "MSFT", "NVDA"], execute=False, persist=False)
         assert result.status == CycleStatus.COMPLETED
         assert result.risk is not None
         assert result.execution is None
@@ -102,13 +104,13 @@ class TestSafety:
 class TestResilience:
     def test_an_unknown_symbol_is_skipped_not_fatal(self, conn) -> None:
         """Section 5.2's abstention rule, applied at the instrument level."""
-        result = orch.run_cycle(conn, symbols=["AAPL", "NOT_A_TICKER", "MSFT"])
+        result = orch.run_cycle(conn, symbols=["AAPL", "NOT_A_TICKER", "MSFT"], persist=False)
         assert result.status == CycleStatus.COMPLETED
         assert "NOT_A_TICKER" in result.skipped
         assert result.instruments_examined == 2
 
     def test_a_cycle_with_no_usable_instrument_fails_loudly(self, conn) -> None:
-        result = orch.run_cycle(conn, symbols=["NOPE", "ALSO_NOPE"])
+        result = orch.run_cycle(conn, symbols=["NOPE", "ALSO_NOPE"], persist=False)
         assert result.status == CycleStatus.FAILED
         assert "no instrument produced a context" in result.error
 
@@ -138,7 +140,7 @@ class TestPointInTime:
     def test_a_historical_cycle_runs(self, conn) -> None:
         result = orch.run_cycle(
             conn, as_of=datetime(2024, 6, 3, tzinfo=timezone.utc),
-            symbols=["AAPL", "MSFT", "NVDA", "JNJ"],
+            symbols=["AAPL", "MSFT", "NVDA", "JNJ"], persist=False,
         )
         assert result.status in {CycleStatus.COMPLETED, CycleStatus.HALTED_RISK}
 

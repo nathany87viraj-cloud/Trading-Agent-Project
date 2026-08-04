@@ -44,6 +44,7 @@ from invest_platform.domain.models.recommendation import AgentRecommendation
 from invest_platform.domain.risk.gate import RiskEvaluation, RiskGate
 from invest_platform.domain.risk.rules import RiskCheckInput
 from invest_platform.domain.value_objects import Money, Weight
+from invest_platform.infrastructure.db import cycle_repository
 from invest_platform.services.context_service import build_context
 from invest_platform.services.execution_service import (
     ExecutionResult,
@@ -66,6 +67,14 @@ class CycleResult:
     risk: RiskEvaluation | None = None
     execution: ExecutionResult | None = None
     error: str | None = None
+    # Recorded so a persisted cycle carries its own P&L rather than requiring a
+    # replay of every fill to reconstruct it.
+    nav_before: Decimal | None = None
+    nav_after: Decimal | None = None
+    # The council's raw output, kept for persistence. Not part of the summary:
+    # it is 14 recommendations per instrument and belongs in the database, not
+    # in a status line.
+    recommendations: dict[str, list[AgentRecommendation]] = field(default_factory=dict)
 
     @property
     def proposals(self) -> dict[str, Weight]:
@@ -84,6 +93,8 @@ class CycleResult:
             "verdict": self.risk.verdict.value if self.risk else None,
             "breached_rules": list(self.risk.breached_rules) if self.risk else [],
             "orders": len(self.execution.orders) if self.execution else 0,
+            "nav_before": float(self.nav_before) if self.nav_before is not None else None,
+            "nav_after": float(self.nav_after) if self.nav_after is not None else None,
             "error": self.error,
         }
 
@@ -163,18 +174,26 @@ def run_cycle(
     consensus_threshold: Decimal = aggregation.DEFAULT_CONSENSUS_THRESHOLD,
     min_voters: int = aggregation.DEFAULT_MIN_VOTERS,
     execute: bool = True,
+    persist: bool = True,
 ) -> CycleResult:
     """
     Run one decision cycle: context -> council -> aggregate -> risk -> execute.
 
     `execute=False` stops after the risk gate, which is how you inspect what
     the gate would approve without touching the book.
+
+    With `persist=True` (the default) the cycle CHAINS: the book is loaded from
+    the last completed cycle rather than starting from cash, and the result is
+    written back. That chaining is what makes two of the risk rules real --
+    the turnover cap needs a previous book to compare against, and the drawdown
+    breaker needs a NAV history to find a peak in.
     """
     as_of = as_of or datetime.now(timezone.utc)
     if as_of.tzinfo is None:
         raise ValueError("as_of must be timezone-aware")
 
-    portfolio = portfolio or paper_portfolio()
+    if portfolio is None:
+        portfolio = cycle_repository.load_portfolio(conn) if persist else paper_portfolio()
     if portfolio.mode == ExecutionMode.LIVE:
         raise NotImplementedError(
             "ExecutionMode.LIVE is not implemented — paper trading only "
@@ -189,7 +208,6 @@ def run_cycle(
     # ── CONTEXT_BUILDING + COUNCIL_RUNNING ──────────────────────────────
     result.status = CycleStatus.CONTEXT_BUILDING
     by_instrument: dict[str, list[AgentRecommendation]] = {}
-    sectors: dict[str, str] = {}
 
     for symbol in wanted:
         try:
@@ -203,16 +221,13 @@ def run_cycle(
         by_instrument[context.instrument_id] = [
             agent.evaluate(context).recommendation for agent in _AGENTS
         ]
-        row = conn.execute(
-            "SELECT sector FROM instruments WHERE id = ?", (context.instrument_id,)
-        ).fetchone()
-        sectors[context.instrument_id] = (row["sector"] if row else None) or "Unclassified"
 
     result.instruments_examined = len(by_instrument)
+    result.recommendations = by_instrument
     if not by_instrument:
         result.status = CycleStatus.FAILED
         result.error = "no instrument produced a context"
-        return result
+        return _finish(conn, result, persist)
 
     # ── AGGREGATING ─────────────────────────────────────────────────────
     result.status = CycleStatus.AGGREGATING
@@ -222,25 +237,46 @@ def run_cycle(
 
     # ── RISK_CHECK ──────────────────────────────────────────────────────
     result.status = CycleStatus.RISK_CHECK
-    instrument_ids = sorted(by_instrument)
+    # Prices are needed for every instrument in the BOOK, not just the ones the
+    # council examined. Once cycles chain, a run scoped to a few symbols can
+    # still hold positions in others, and NAV -- which every weight is a
+    # fraction of -- depends on all of them. Pricing only the examined subset
+    # made `portfolio.nav()` raise the moment a held name fell outside it.
+    instrument_ids = sorted(
+        set(by_instrument) | {p.instrument_id for p in portfolio.positions if not p.is_flat}
+    )
     prices = _latest_prices(conn, instrument_ids, as_of)
+    # Sectors likewise cover the whole book: the concentration rule is checked
+    # on the resulting portfolio, so a held position missing a sector would be
+    # silently excluded from its sector's total.
+    sectors = {
+        row["id"]: (row["sector"] or "Unclassified")
+        for row in conn.execute(
+            f"SELECT id, sector FROM instruments WHERE id IN "
+            f"({','.join('?' * len(instrument_ids))})",
+            instrument_ids,
+        )
+    }
 
     missing = [i for i in result.proposals if i not in prices]
     if missing:
         result.status = CycleStatus.FAILED
         result.error = f"no price at {as_of.date()} for {len(missing)} proposed instruments"
-        return result
+        return _finish(conn, result, persist)
 
     nav = portfolio.nav(prices)
+    result.nav_before = nav.amount
+    result.nav_after = nav.amount  # unchanged unless execution moves it
+
     risk_input = RiskCheckInput(
         portfolio=portfolio,
         prices=prices,
         sectors=sectors,
         average_daily_volume=_average_daily_volume(conn, instrument_ids, as_of),
-        # No cycle history yet, so the drawdown breaker compares against the
-        # book's own current value. Once cycles are persisted this becomes the
-        # running peak, and the breaker starts doing real work.
-        peak_nav=nav,
+        # The running high-water mark across every recorded cycle. Before
+        # persistence existed this was just `nav`, which made the drawdown
+        # circuit breaker structurally unable to fire.
+        peak_nav=cycle_repository.peak_nav(conn, nav) if persist else nav,
         proposed_target_weights=result.proposals,
     )
     result.risk = RiskGate.evaluate(risk_input)
@@ -250,11 +286,11 @@ def run_cycle(
         # outcome, not an error -- section 5.5 calls a rejected trade "often
         # the most informative event in a cycle".
         result.status = CycleStatus.HALTED_RISK
-        return result
+        return _finish(conn, result, persist)
 
     if not execute:
         result.status = CycleStatus.COMPLETED
-        return result
+        return _finish(conn, result, persist)
 
     # ── EXECUTING ───────────────────────────────────────────────────────
     result.status = CycleStatus.EXECUTING
@@ -270,7 +306,22 @@ def run_cycle(
     except (KeyError, ValueError, NotImplementedError) as exc:
         result.status = CycleStatus.FAILED
         result.error = f"execution failed: {exc}"
-        return result
+        return _finish(conn, result, persist)
 
+    result.nav_after = result.execution.portfolio_after.nav(prices).amount
     result.status = CycleStatus.COMPLETED
+    return _finish(conn, result, persist)
+
+
+def _finish(conn: sqlite3.Connection, result: CycleResult, persist: bool) -> CycleResult:
+    """
+    Record the cycle, whatever its outcome.
+
+    Failed and risk-halted cycles are persisted too. A gate that rejects a book
+    is, per section 5.5, "often the most informative event in a cycle" -- saving
+    only successes would delete exactly the record you would want when asking
+    why the system stopped trading.
+    """
+    if persist:
+        cycle_repository.save_cycle(conn, result, result.recommendations)
     return result

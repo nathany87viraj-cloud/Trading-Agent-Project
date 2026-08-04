@@ -232,3 +232,91 @@ CREATE INDEX IF NOT EXISTS idx_predictions_agent
 -- The resolver's query: find predictions whose horizon may now have elapsed.
 CREATE INDEX IF NOT EXISTS idx_predictions_pending
     ON agent_predictions (score_status, as_of);
+
+
+-- ────────────────────────────────────────────────────────────────────────
+-- Decision cycles: what the council decided, what risk allowed, what filled.
+--
+-- Without these the orchestrator has no memory: every run starts from an empty
+-- book, so two of the risk gate's rules are silently inert. The turnover cap
+-- compares against the previous book (there isn't one, so every cycle looks
+-- like a 100% rebalance) and the drawdown circuit breaker compares NAV against
+-- its peak (with no history the peak IS today, so it can never fire). Both
+-- become real the moment cycles chain.
+--
+-- Agent views are NOT duplicated here -- they go to `agent_predictions` with
+-- run_kind='LIVE' and run_id=cycle_id, the same table the backtest writes.
+-- That is deliberate: it means a live call and a backtested call are scored by
+-- exactly the same code, and the leaderboard can compare them directly rather
+-- than through two schemas that agree only by convention.
+
+CREATE TABLE IF NOT EXISTS cycles (
+    id                   TEXT PRIMARY KEY,
+    as_of                TEXT NOT NULL,      -- the knowledge time the council was given
+    started_at           TEXT NOT NULL,
+    status               TEXT NOT NULL,      -- CycleStatus
+    portfolio_id         TEXT NOT NULL,
+    instruments_examined INTEGER NOT NULL,
+    instruments_skipped  INTEGER NOT NULL,
+    positions_proposed   INTEGER NOT NULL,
+    risk_verdict         TEXT,               -- APPROVED | CLIPPED | REJECTED
+    breached_rules       TEXT,               -- JSON array
+    nav_before           REAL,
+    nav_after            REAL,
+    cash_after           REAL,
+    error                TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_cycles_as_of ON cycles (as_of DESC);
+
+-- One row per instrument the council LOOKED AT, including the ones it declined
+-- to trade. Storing the flats matters: it is what distinguishes "the council
+-- examined twenty names and liked three" from "the council only saw three",
+-- and it is the record that shows a near-miss like TSLA at 67% agreement.
+CREATE TABLE IF NOT EXISTS cycle_consensus (
+    cycle_id       TEXT NOT NULL REFERENCES cycles(id),
+    instrument_id  TEXT NOT NULL REFERENCES instruments(id),
+    direction      TEXT NOT NULL,            -- LONG | SHORT | FLAT
+    target_weight  REAL NOT NULL,
+    longs          INTEGER NOT NULL,
+    shorts         INTEGER NOT NULL,
+    flats          INTEGER NOT NULL,
+    abstained      INTEGER NOT NULL,
+    agreement      REAL NOT NULL,
+    threshold      REAL NOT NULL,
+    one_sided      INTEGER NOT NULL,         -- only one side voted at all
+    reason         TEXT NOT NULL,
+    -- What the risk gate did to this instrument, so a clip is attributable
+    -- rather than only visible as a book-level verdict.
+    weight_after_risk REAL,
+    PRIMARY KEY (cycle_id, instrument_id)
+);
+
+CREATE TABLE IF NOT EXISTS cycle_orders (
+    id            TEXT PRIMARY KEY,
+    cycle_id      TEXT NOT NULL REFERENCES cycles(id),
+    instrument_id TEXT NOT NULL REFERENCES instruments(id),
+    side          TEXT NOT NULL,             -- BUY | SELL | SELL_SHORT | BUY_TO_COVER
+    quantity      REAL NOT NULL,             -- always a positive magnitude
+    order_type    TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    -- Fill columns are on the same row: this broker fills each order exactly
+    -- once and immediately, so a separate fills table would be a join that
+    -- never returns more than one row. Partial fills would change that.
+    fill_quantity REAL,
+    fill_price    REAL,
+    commission    REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_cycle ON cycle_orders (cycle_id);
+
+-- The book as it stood after a cycle. A full snapshot each time rather than a
+-- position ledger: the portfolio is at most 20 rows, and a snapshot answers
+-- "what did we hold on date X" without replaying every fill since inception.
+CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+    cycle_id      TEXT NOT NULL REFERENCES cycles(id),
+    instrument_id TEXT NOT NULL REFERENCES instruments(id),
+    quantity      REAL NOT NULL,
+    avg_cost      REAL NOT NULL,
+    PRIMARY KEY (cycle_id, instrument_id)
+);
