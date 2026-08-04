@@ -67,17 +67,36 @@ PAYOUT_SAFE = _D("0.35")
 PAYOUT_STRETCHED = _D("0.95")
 
 # ── trend (percent spreads from agents.features) ────────────────────────
-TREND_FLAT = _D("0")
-TREND_DECISIVE = _D("12")      # 50d this far above 200d is a committed uptrend
-TREND_BROKEN = _D("-1")
-TREND_COLLAPSED = _D("-15")
-DRAWDOWN_MILD = _D("-8")       # reversion bull wants a real dislocation
-DRAWDOWN_DEEP = _D("-35")
-EXTENSION_MILD = _D("12")      # crowding bear: how far above the 200d
-EXTENSION_EXTREME = _D("45")
-RS_FLAT = _D("0")              # relative strength vs sector, percentage points
-RS_LEADING = _D("15")
-RS_LAGGING = _D("-15")
+#
+# These endpoints are set from the OBSERVED distribution of each signal across
+# the full archive (177k bars, 1976 onward, sampled weekly), not from intuition.
+# The percentile each one sits at is noted, because that is the property that
+# matters: a "full conviction" level reachable by a quarter of all observations
+# is not full conviction, it is a saturated ramp.
+#
+# The first version was calibrated by feel and came out badly asymmetric --
+# every bull saturated far earlier than its mirror bear:
+#
+#     TREND_DECISIVE  +12  was p78   (47% of momentum's calls hit conviction >=0.8)
+#     RS_LEADING      +15  was p85   (37% of sector's calls)
+#     TREND_COLLAPSED -15  was p5    <- the bears were already right
+#     RS_LAGGING      -15  was p15
+#
+# so the bull agents were shouting maximum confidence at merely-above-average
+# readings while their bear counterparts reserved it for genuine extremes. Both
+# sides now reach full conviction at roughly the 5th/95th percentile, which
+# makes a bull's 0.9 and a bear's 0.9 mean the same thing for the first time.
+TREND_FLAT = _D("0")           # p35 — the 50d/200d crossover, a real level
+TREND_DECISIVE = _D("26")      # p95 (was 12 = p78)
+TREND_BROKEN = _D("-1")        # p27
+TREND_COLLAPSED = _D("-14")    # p5 — already well placed, nudged off the sample
+DRAWDOWN_MILD = _D("-8")       # p53 — reversion bull wants a real dislocation
+DRAWDOWN_DEEP = _D("-42")      # p5 (was -35 = p8)
+EXTENSION_MILD = _D("12")      # p69 — crowding bear: how far above the 200d
+EXTENSION_EXTREME = _D("35")   # p95 (was 45 = p97)
+RS_FLAT = _D("0")              # p52 — relative strength vs sector, in points
+RS_LEADING = _D("28")          # p95 (was 15 = p85)
+RS_LAGGING = _D("-28")         # p5  (was -15 = p15)
 
 
 # ══════════════════════════════════════════════════════════════════════
