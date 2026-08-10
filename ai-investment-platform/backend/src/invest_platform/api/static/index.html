@@ -170,19 +170,6 @@
     background: color-mix(in srgb, var(--neg) 8%, transparent);
     color: var(--text-primary);
   }
-  /* Currency sign sits inside the field so the number reads as money without
-     the user having to type a symbol that would break number input. */
-  .money-input { position: relative; display: inline-flex; align-items: center; }
-  .money-input .cur {
-    position: absolute; left: 11px; color: var(--text-muted); font-size: 13px;
-    pointer-events: none;
-  }
-  .money-input input {
-    font: inherit; color: var(--text-primary); background: var(--surface-1);
-    border: 1px solid var(--border); border-radius: 8px;
-    padding: 7px 10px 7px 22px; width: 150px; font-variant-numeric: tabular-nums;
-  }
-
   /* ── verdict block: the plain-language answer ─────────────────── */
   .verdict { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.3; }
   .verdict-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
@@ -424,14 +411,6 @@
         <h2 id="council-title">Council</h2>
         <div class="note" id="council-note"></div>
       </div>
-      <label class="field">
-        <span>Amount to invest</span>
-        <span class="money-input">
-          <span class="cur">$</span>
-          <input id="invest-amount" type="number" min="0" step="500" value="10000"
-                 inputmode="numeric" aria-label="Amount available to invest">
-        </span>
-      </label>
     </header>
     <p class="caveat subset" id="subset-warning" hidden></p>
 
@@ -442,6 +421,16 @@
       <div class="verdict" id="verdict-line"></div>
       <div class="verdict-sub" id="verdict-sub"></div>
       <ul class="because" id="verdict-why"></ul>
+      <!-- Static, because it is true of every call this card can make. The
+           card previously multiplied one agent's target weight by a cash
+           amount and printed the result as if it were an instruction; those
+           weights are per-name conviction scores that sum to ~278% across the
+           universe, so the product was a slice of nothing. -->
+      <p class="caveat" id="verdict-scope">This is a direction, not a position
+        size. Nothing here knows what you already hold, how much cash you have,
+        or what else you own — and each advisor's weight is a per-name
+        conviction score, not a share of a portfolio. Sizing needs an
+        allocation across all 20 names, which isn't built yet.</p>
       <div class="record" id="track-record"></div>
     </div>
 
@@ -518,9 +507,6 @@ const state = {
   universe: null,   // council sweep result; null until explicitly requested
   council: null,    // last council payload, so switching view needs no refetch
   trackRecord: null, // cached: changes only when the archive or agents change
-  // Remembered across visits — retyping your portfolio size every reload is a
-  // small annoyance that would make the control feel disposable.
-  investAmount: Number(localStorage.getItem("investAmount")) || 10000,
   councilView: "A", // A grid · B ranked · C evidence · D face-off
 };
 
@@ -528,13 +514,6 @@ const state = {
 const fmtUSD = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtPct = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2) + "%";
 const fmtInt = (v) => v.toLocaleString("en-US");
-// Whole dollars below $10k, compact above: "$327" is actionable, "$32,700.45"
-// is noise, and a six-figure amount reads better as "$327K".
-function fmtMoney(v) {
-  if (v == null || !isFinite(v)) return "$0";
-  if (Math.abs(v) >= 100000) return "$" + fmtCompact(Math.round(v));
-  return "$" + Math.round(v).toLocaleString("en-US");
-}
 function fmtCompact(v) {
   if (v == null) return "—";
   const a = Math.abs(v);
@@ -995,33 +974,32 @@ function renderVerdict(data) {
   const winners = buys.length >= sells.length ? buys : sells;
   const agreement = acted.length ? winners.length / acted.length : 0;
   const enough = acted.length >= 3 && agreement >= 0.7;
-  const size = winners.length
-    ? winners.reduce((s, a) => s + a.target_weight_pct, 0) / winners.length : 0;
   const buying = winners === buys;
 
-  // A weight is meaningless without something to weigh. Rendering the cash
-  // amount first and the percentage second is the whole reason this control
-  // exists: "Buy 3.27%" leaves the reader to do the arithmetic, and of what
-  // was genuinely ambiguous.
-  const cash = state.investAmount * (size / 100);
+  // No cash figure, and no raw weight either. `target_weight_pct` is each
+  // agent's answer to "how big relative to a book?", computed per-name with no
+  // cross-sectional normalisation -- summed across the universe these weights
+  // come to 278% of a portfolio, and the orchestrator only makes them
+  // allocatable by clipping the total at the turnover cap. Multiplying one of
+  // them by a cash amount, as this card used to, produced a dollar figure that
+  // was a slice of nothing. Until the sweep does that normalisation, the honest
+  // headline is the direction and how much of the council stands behind it.
   const line = el("verdict-line");
   line.textContent = "";
   if (!enough || !winners.length) {
     line.append(document.createTextNode("No clear call on "),
                 el2("b", null, data.symbol));
   } else {
-    const word = buying ? "Buy" : "Sell";
-    const amt = el2("span", null, fmtMoney(cash));
-    amt.style.color = buying ? "var(--pos)" : "var(--neg)";
-    line.append(document.createTextNode(word + " "), amt,
-                document.createTextNode(` of ${data.symbol}`));
+    const word = buying ? "Leaning buy on " : "Leaning sell on ";
+    const sym = el2("span", null, data.symbol);
+    sym.style.color = buying ? "var(--pos)" : "var(--neg)";
+    line.append(document.createTextNode(word), sym);
   }
 
   const votes = `${buys.length} of ${data.agents.length} advisors said buy, `
     + `${sells.length} said sell, ${quiet} had no view`;
   el("verdict-sub").textContent = enough && winners.length
-    ? `${size.toFixed(2)}% of your ${fmtMoney(state.investAmount)} · ${votes} `
-      + `— that is ${Math.round(agreement * 100)}% agreement`
+    ? `${votes} — that is ${Math.round(agreement * 100)}% agreement`
     : `${votes} — not enough agreement to act`;
 
   // The reasons must be the reasons FOR the verdict. Ordering the evidence by
@@ -1782,29 +1760,6 @@ for (const [key, cfg] of Object.entries(COUNCIL_VIEWS)) {
   viewToggle.appendChild(b);
 }
 
-/* ── amount to invest ────────────────────────────────────────────
-   The one control on the council card. It changes nothing the agents compute
-   — the council always runs its full deterministic roster — it changes what
-   the verdict's percentage is a percentage OF, which is the number a reader
-   actually acts on. Re-rendering from the cached payload keeps it instant:
-   no refetch, because no agent input has changed.                          */
-function initInvestAmount() {
-  const input = el("invest-amount");
-  input.value = String(state.investAmount);
-
-  input.addEventListener("input", () => {
-    // A blank or negative field is a mid-typing state, not a value: fall back
-    // to 0 so the verdict reads "$0" rather than "$NaN", and keep the last
-    // usable number in storage until a real one replaces it.
-    const raw = Number(input.value);
-    state.investAmount = isFinite(raw) && raw > 0 ? raw : 0;
-    if (state.investAmount > 0) {
-      localStorage.setItem("investAmount", String(state.investAmount));
-    }
-    if (state.council) renderVerdict(state.council);
-  });
-}
-
 // Chart type is a pure re-render of data already in hand — no refetch.
 const typeHost = el("chart-type");
 for (const [label, value] of [["Line", "line"], ["Candles", "candles"]]) {
@@ -1887,7 +1842,6 @@ window.addEventListener("resize", () => {
   }, 140);
 });
 
-initInvestAmount();
 load({ keepSymbol: false });
 </script>
 </body>
