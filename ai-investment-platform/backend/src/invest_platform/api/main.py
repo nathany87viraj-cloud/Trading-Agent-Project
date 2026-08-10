@@ -145,6 +145,44 @@ def council_overview(agents: str | None = Query(None)) -> list[dict]:
         conn.close()
 
 
+@app.get("/api/track-record")
+def track_record() -> dict:
+    """
+    How accurate the council's past recommendations were, and how confident it
+    sounded while making them.
+
+    Read from a cached table — computing it means backtesting five decades,
+    which takes ~90s. Refresh with `python backend/scripts/compute_track_record.py`.
+    Returns `available: false` rather than inventing numbers when it has never
+    been computed.
+    """
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM council_track_record WHERE id = 1").fetchone()
+        if row is None:
+            return {"available": False}
+        return {
+            "available": True,
+            "accuracy": row["accuracy"],
+            "stated_confidence": row["stated_confidence"],
+            "baseline_accuracy": row["baseline_accuracy"],
+            "edge": (
+                row["accuracy"] - row["baseline_accuracy"]
+                if row["accuracy"] is not None and row["baseline_accuracy"] is not None
+                else None
+            ),
+            "verdicts": row["verdicts_resolved"],
+            "avg_return_pct": row["avg_return_pct"],
+            "agents_tested": row["agents_tested"],
+            "agents_total": row["agents_total"],
+            "span_start": row["span_start"],
+            "span_end": row["span_end"],
+            "computed_at": row["computed_at"],
+        }
+    finally:
+        conn.close()
+
+
 @app.get("/api/council-presets")
 def council_presets() -> dict:
     """

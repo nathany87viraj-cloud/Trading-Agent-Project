@@ -431,6 +431,7 @@ def run_council_backtest(
 
     buckets: dict[str, list[tuple[bool, float]]] = {}
     baseline_hits: list[bool] = []
+    stated_confidence: list[float] = []
     verdicts = 0
     flats = 0
 
@@ -468,6 +469,14 @@ def run_council_backtest(
             if forward is None or elapsed < horizon:
                 continue
 
+            # Mean conviction of the agents that carried the verdict. Shown
+            # beside accuracy in the UI so overconfidence is visible rather
+            # than implied: a council that is 55% accurate while sounding 62%
+            # confident is overstating itself, and that gap is the single most
+            # useful thing a reader can know about how to weigh a call.
+            stated_confidence.append(
+                float(sum(r.conviction for r in winning) / len(winning))
+            )
             hit = forward > 0 if consensus.direction == Direction.LONG else forward < 0
             # Whether the window rose at all, regardless of what the council
             # said. This is the always-long baseline over the SAME windows --
@@ -498,6 +507,9 @@ def run_council_backtest(
         "flat_opportunities": flats,
         # The comparison that makes `accuracy` mean something.
         "baseline_accuracy": baseline,
+        "stated_confidence": (
+            sum(stated_confidence) / len(stated_confidence) if stated_confidence else None
+        ),
         "edge_vs_baseline": (accuracy - baseline) if (accuracy and baseline) else None,
         "accuracy": (sum(1 for hit, _ in resolved if hit) / len(resolved)) if resolved else None,
         "avg_return_pct": (sum(r for _, r in resolved) / len(resolved)) if resolved else None,

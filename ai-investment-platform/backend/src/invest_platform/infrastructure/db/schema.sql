@@ -320,3 +320,33 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshots (
     avg_cost      REAL NOT NULL,
     PRIMARY KEY (cycle_id, instrument_id)
 );
+
+
+-- ────────────────────────────────────────────────────────────────────────
+-- Council track record: the headline the dashboard leads with.
+--
+-- Cached rather than computed per request because the council backtest takes
+-- ~90 seconds over five decades of bars -- far too slow for a page load, and
+-- the answer only changes when the archive or the agents change.
+--
+-- `accuracy` and `stated_confidence` are stored side by side on purpose. Shown
+-- together they expose miscalibration: a council that is right 55% of the time
+-- while sounding 62% sure is overstating itself, and a reader deciding how much
+-- weight to give a recommendation needs both numbers, not the flattering one.
+--
+-- `baseline_accuracy` is not optional either. An accuracy figure alone is
+-- unfalsifiable -- 55% reads as skill until you learn the market rose in 63% of
+-- the windows being scored.
+CREATE TABLE IF NOT EXISTS council_track_record (
+    id                 INTEGER PRIMARY KEY CHECK (id = 1),  -- single row
+    computed_at        TEXT NOT NULL,
+    verdicts_resolved  INTEGER NOT NULL,
+    accuracy           REAL,
+    baseline_accuracy  REAL,
+    stated_confidence  REAL,
+    avg_return_pct     REAL,
+    agents_tested      INTEGER NOT NULL,
+    agents_total       INTEGER NOT NULL,
+    span_start         TEXT,
+    span_end           TEXT
+);
