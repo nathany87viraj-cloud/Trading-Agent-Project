@@ -1,0 +1,164 @@
+# Keeps the point-in-time archive growing, unattended.
+#
+# The archive is the only data here that cannot be re-fetched: a fundamentals
+# snapshot is "what the provider said at this moment", and once the moment
+# passes it is gone. It accumulates only if something runs the ingest every
+# day -- and for the first twelve days of this project's life nothing did,
+# because the only way it happened was someone typing the command. This is
+# that someone.
+#
+# Two jobs on two cadences, because the two kinds of data have opposite
+# properties:
+#
+#   archive (daily)   fundamentals + news. Irreplaceable, tiny (158KB for the
+#                     whole history so far), append-only. Committed as JSONL,
+#                     which git delta-compresses to almost nothing.
+#
+#   snapshot (weekly) price bars. Reproducible from yfinance at any time, but
+#                     5MB of binary SQLite. Committed daily that would be
+#                     ~1.25GB of git history a year, and git cannot delta a
+#                     database file. Weekly is plenty: the dashboard is a demo,
+#                     and prediction scoring runs against the working database.
+#
+# Both jobs push to main, which triggers the Vercel deploy -- so the published
+# dashboard follows the archive without a second moving part.
+
+name: Refresh data
+
+on:
+  schedule:
+    # 22:30 UTC on weekdays — about 90 minutes after the US close, so the
+    # session has settled. GitHub cron is UTC and does not follow DST, so this
+    # drifts an hour against New York twice a year; harmless, since the bar is
+    # settled either way. Scheduled runs can also be delayed under load, which
+    # is why the ingest is idempotent rather than assuming an exact time.
+    - cron: "30 22 * * 1-5"
+    # Sundays: rebuild the price snapshot the dashboard serves.
+    - cron: "0 6 * * 0"
+  # Lets you run either job by hand from the Actions tab — useful the first
+  # time, and for catching up after a run fails.
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Which job to run"
+        required: true
+        default: archive
+        type: choice
+        options: [archive, snapshot]
+
+defaults:
+  run:
+    working-directory: ai-investment-platform
+
+permissions:
+  # Both jobs commit their results back to the repository.
+  contents: write
+
+concurrency:
+  # Two runs committing to main at once would race on the push. Queue instead.
+  group: refresh-data
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Append today's fundamentals and news
+    if: >-
+      github.event.schedule == '30 22 * * 1-5' ||
+      (github.event_name == 'workflow_dispatch' && inputs.job == 'archive')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        # The [ingest] extra is what pulls yfinance and pandas; the runtime
+        # deps alone cannot fetch anything.
+        run: pip install -e "./backend[ingest]"
+
+      - name: Build a working database from the committed snapshot
+        # A fresh checkout has no working database — it is gitignored and
+        # 220MB. The snapshot supplies `instruments`, which is all the
+        # fundamentals ingest needs to resolve a symbol.
+        run: |
+          mkdir -p backend/data
+          cp backend/data/snapshot/platform.db backend/data/platform.db
+
+      - name: Restore the archive
+        # Without this the ingest would see an empty fundamentals table, and
+        # the news dedup would have no history to check against — every run
+        # would re-append the same headlines as if they were new.
+        run: python backend/scripts/import_archive.py
+
+      - name: Ingest today's observation
+        run: python backend/scripts/ingest_fundamentals.py
+
+      - name: Export back to the archive
+        run: python backend/scripts/export_archive.py
+
+      - name: Commit
+        run: |
+          git config user.name  "refresh-data[bot]"
+          git config user.email "refresh-data[bot]@users.noreply.github.com"
+          git add backend/data/archive
+          # A no-op run is normal, not a failure: a holiday, a provider
+          # hiccup, or a re-run inside the same news cycle all legitimately
+          # add nothing. Exiting non-zero here would cry wolf.
+          if git diff --cached --quiet; then
+            echo "No new observations — nothing to commit."
+            exit 0
+          fi
+          git commit -m "Archive: fundamentals and news for $(date -u +%Y-%m-%d)"
+          git push
+
+  snapshot:
+    name: Rebuild the price snapshot
+    if: >-
+      github.event.schedule == '0 6 * * 0' ||
+      (github.event_name == 'workflow_dispatch' && inputs.job == 'snapshot')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e "./backend[ingest]"
+
+      - name: Build a working database from the committed snapshot
+        run: |
+          mkdir -p backend/data
+          cp backend/data/snapshot/platform.db backend/data/platform.db
+
+      - name: Refresh prices
+        # Only the window the snapshot keeps. Price bars upsert, so re-fetching
+        # a settled day rewrites it with the same values; there is no need to
+        # pull five decades to add a week.
+        run: python backend/scripts/ingest_prices.py --months 36
+
+      - name: Restore the archive
+        # The snapshot is rebuilt by VACUUM INTO from this database, so the
+        # archive has to be in it first or the rebuild would ship a snapshot
+        # with fundamentals rolled back to whenever it was last built locally.
+        run: python backend/scripts/import_archive.py
+
+      - name: Rebuild the snapshot
+        run: python backend/scripts/snapshot_for_deploy.py --months 36
+
+      - name: Commit
+        run: |
+          git config user.name  "refresh-data[bot]"
+          git config user.email "refresh-data[bot]@users.noreply.github.com"
+          git add backend/data/snapshot/platform.db
+          if git diff --cached --quiet; then
+            echo "Snapshot unchanged — nothing to commit."
+            exit 0
+          fi
+          git commit -m "Snapshot: prices through $(date -u +%Y-%m-%d)"
+          git push

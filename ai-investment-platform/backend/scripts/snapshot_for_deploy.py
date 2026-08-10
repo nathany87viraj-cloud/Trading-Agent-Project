@@ -24,6 +24,7 @@ Usage (from the repo root, with the venv active):
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 import sys
 from datetime import date
@@ -54,6 +55,60 @@ def _counts(conn: sqlite3.Connection) -> dict[str, int]:
     return out
 
 
+def _assert_archive_not_ahead() -> None:
+    """
+    Refuse to publish a snapshot that would roll the archive backwards.
+
+    The refresh workflow appends a fundamentals observation every weekday and
+    commits it as JSONL. The working database on a laptop only learns about
+    those by `git pull` + `import_archive.py`. Rebuild the snapshot from a
+    stale database and `VACUUM INTO` ships whatever it holds -- quietly
+    replacing the published archive with an older one.
+
+    That failure is invisible in every way that matters: the script succeeds,
+    the counts look plausible, the dashboard renders, and the only symptom is
+    that observations which can never be re-fetched are no longer there. So
+    compare the newest `retrieved_at` on each side and stop if the file is
+    ahead of the database.
+    """
+    archive = DATA_DIR / "archive" / "fundamentals.jsonl"
+    if not archive.exists():
+        return
+
+    newest_in_file: str | None = None
+    with archive.open() as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                stamp = json.loads(line).get("retrieved_at")
+            except json.JSONDecodeError:
+                continue
+            if stamp and (newest_in_file is None or stamp > newest_in_file):
+                newest_in_file = stamp
+    if newest_in_file is None:
+        return
+
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT MAX(retrieved_at) FROM fundamentals").fetchone()
+    finally:
+        conn.close()
+    newest_in_db = row[0] if row else None
+
+    if newest_in_db is None or newest_in_file > newest_in_db:
+        sys.exit(
+            "Refusing to publish: the archive holds observations this database "
+            "does not.\n"
+            f"  archive newest:  {newest_in_file}\n"
+            f"  database newest: {newest_in_db or '(none)'}\n\n"
+            "Rebuilding now would replace the published archive with an older "
+            "one, and fundamentals cannot be re-fetched. Run:\n"
+            "  git pull && python backend/scripts/import_archive.py"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -67,6 +122,8 @@ def main() -> None:
         sys.exit(
             f"No database at {DB_PATH}. Run init_db.py and the ingest scripts first."
         )
+
+    _assert_archive_not_ahead()
 
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     # VACUUM INTO refuses to overwrite, so clear any previous snapshot first.
