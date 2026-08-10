@@ -123,7 +123,7 @@ class TestPointInTime:
         just as wrong.
         """
         past = datetime(2024, 6, 3, tzinfo=timezone.utc)
-        prices = orch._latest_prices(
+        prices = orch.latest_prices(
             conn,
             [conn.execute("SELECT id FROM instruments WHERE symbol='AAPL'").fetchone()[0]],
             past,

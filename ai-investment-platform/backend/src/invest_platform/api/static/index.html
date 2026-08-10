@@ -170,6 +170,57 @@
     background: color-mix(in srgb, var(--neg) 8%, transparent);
     color: var(--text-primary);
   }
+  /* ── allocation ───────────────────────────────────────────────── */
+  /* Currency sign sits inside the field so the number reads as money without
+     the user having to type a symbol that would break number input. */
+  .alloc-controls { display: flex; gap: 8px; align-items: center; }
+  .money-input { position: relative; display: inline-flex; align-items: center; }
+  .money-input .cur {
+    position: absolute; left: 11px; color: var(--text-muted); font-size: 13px;
+    pointer-events: none;
+  }
+  .money-input input {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px 7px 22px; width: 130px; font-variant-numeric: tabular-nums;
+  }
+  /* The three figures that must reconcile: deployed + cash + costs = budget.
+     Shown together so the reader can check the arithmetic at a glance rather
+     than taking "deployed" on faith. */
+  .alloc-nums { display: flex; gap: 26px; flex-wrap: wrap; margin: 4px 0 14px; }
+  .alloc-nums div { display: flex; flex-direction: column; }
+  .alloc-nums b { font-size: 21px; font-weight: 600; letter-spacing: -0.01em;
+                  line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .alloc-nums span { font-size: 10.5px; color: var(--text-muted);
+                     text-transform: uppercase; letter-spacing: 0.04em; margin-top: 3px; }
+  /* One row per position. The bar is the weight, so relative size is readable
+     without comparing decimals across thirteen rows. */
+  /* Columns are sized to the longest real content, not to the shortest:
+     "Communication Services" and "0.0916 sh @ $374.95" both overflowed a
+     tighter grid and rendered on top of the bar. */
+  .alloc-row {
+    display: grid; grid-template-columns: 104px 1fr 132px 96px; gap: 12px;
+    align-items: center; padding: 7px 0; border-top: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .alloc-row > * { min-width: 0; }
+  .alloc-row .sym { font-weight: 600; }
+  .alloc-row .sym span { display: block; font-weight: 400; color: var(--text-muted);
+                         font-size: 10.5px; line-height: 1.25; }
+  .alloc-bar { background: var(--surface-2); border-radius: 3px; height: 8px; }
+  .alloc-bar i { display: block; height: 100%; border-radius: 3px; background: var(--pos); }
+  .alloc-row .amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .alloc-row .amt span { display: block; font-weight: 400; color: var(--text-muted);
+                         font-size: 10.5px; }
+  .alloc-row .agree { text-align: right; font-size: 11px; color: var(--text-muted);
+                      font-variant-numeric: tabular-nums; }
+  /* The bar is the first thing to go on a narrow screen, not the numbers:
+     relative size is nice to have, the dollar amount is the point of the row. */
+  @media (max-width: 620px) {
+    .alloc-row { grid-template-columns: 1fr 132px; }
+    .alloc-bar, .alloc-row .agree { display: none; }
+  }
+
   /* ── verdict block: the plain-language answer ─────────────────── */
   .verdict { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.3; }
   .verdict-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
@@ -450,6 +501,29 @@
       <summary>Table view — every agent, every claim</summary>
       <div class="scroll"><table id="council-table"></table></div>
     </details>
+  </section>
+
+  <!-- The answer to "I have $X, now what?" — and the only place on this page
+       where a dollar figure is honest, because it is the output of a real
+       cycle (council -> aggregate -> risk gate -> execute) rather than one
+       agent's weight multiplied by a budget. -->
+  <section class="card" id="allocation-card">
+    <header>
+      <div>
+        <h2>What this would buy</h2>
+        <div class="note">One paper cycle from an all-cash start, through the
+          same risk gate the paper book uses. Nothing is ordered or saved.</div>
+      </div>
+      <div class="alloc-controls">
+        <span class="money-input">
+          <span class="cur">$</span>
+          <input id="invest-amount" type="number" min="100" step="500" value="10000"
+                 inputmode="numeric" aria-label="Amount available to invest">
+        </span>
+        <button type="button" id="run-allocation">Plan</button>
+      </div>
+    </header>
+    <div id="alloc-body"></div>
   </section>
 
   <section class="card">
@@ -1085,6 +1159,123 @@ async function renderTrackRecord() {
     + `read company financials, which we only began recording recently, so their calls `
     + `cannot be checked against history yet. A further 6 API advisors that read news are `
     + `not connected, and are absent from both this figure and the call above.`));
+}
+
+/* ── allocation ──────────────────────────────────────────────────
+   The one view on this page that prints dollars. It can, because the numbers
+   come back from a real cycle that went through the risk gate -- not from a
+   weight multiplied by a budget, which is what the council card used to do and
+   which produced a figure that was a slice of nothing.                     */
+const fmtUSD2 = (v) => "$" + v.toLocaleString("en-US",
+  { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function renderAllocation(a) {
+  const host = el("alloc-body");
+  host.textContent = "";
+
+  if (a.error) {
+    host.appendChild(el2("div", "msg", `Could not build a plan: ${a.error}`));
+    return;
+  }
+  if (!a.positions.length) {
+    host.appendChild(el2("div", "msg",
+      `The council took no position on any of the ${a.examined} names, so this `
+      + `plan is ${fmtUSD2(a.budget)} in cash.`));
+    return;
+  }
+
+  const nums = el2("div", "alloc-nums");
+  for (const [value, label] of [
+    [fmtUSD2(a.deployed), `invested across ${a.positions.length} names`],
+    [fmtUSD2(a.cash_remaining), "left in cash"],
+    [fmtUSD2(a.costs), "cost to trade"],
+  ]) {
+    const d = document.createElement("div");
+    d.append(el2("b", null, value), el2("span", null, label));
+    nums.appendChild(d);
+  }
+  host.appendChild(nums);
+
+  // Bars are scaled to the largest position, not to 100%: at a 20% turnover
+  // cap every weight is small, and a bar scaled to the full book would render
+  // thirteen indistinguishable slivers.
+  const widest = Math.max(...a.positions.map((p) => p.value));
+  for (const p of [...a.positions].sort((x, y) => y.value - x.value)) {
+    const row = el2("div", "alloc-row");
+
+    const sym = el2("div", "sym", p.symbol);
+    sym.appendChild(el2("span", null, p.sector));
+    row.appendChild(sym);
+
+    const bar = el2("div", "alloc-bar");
+    const fill = document.createElement("i");
+    fill.style.width = `${(p.value / widest) * 100}%`;
+    if (p.direction === "SHORT") fill.style.background = "var(--neg)";
+    bar.appendChild(fill);
+    row.appendChild(bar);
+
+    const amt = el2("div", "amt", fmtUSD2(p.value));
+    // Share counts are fractional and usually well below 1 at these budgets.
+    // Printed anyway: it is the difference between a weight and a trade, and
+    // rounding it to whole shares would misstate the plan.
+    amt.appendChild(el2("span", null, `${p.shares.toFixed(4)} sh @ ${fmtUSD(p.price)}`));
+    row.appendChild(amt);
+
+    row.appendChild(el2("div", "agree",
+      `${Math.round(p.agreement_pct)}% of ${p.voters}` + (p.one_sided ? " ·  one-sided" : "")));
+    host.appendChild(row);
+  }
+
+  // Why the money is mostly still in cash. Without this the headline reads as
+  // a bug -- "$300 of my $1,500" looks like something failed rather than like
+  // the turnover cap doing its job.
+  const why = el2("p", "caveat", "");
+  why.appendChild(document.createTextNode(
+    `The council proposed committing ${a.council_wanted_gross_pct.toFixed(1)}% of the book. `
+    + `The risk gate cut that to ${a.approved_gross_pct.toFixed(1)}% because no single cycle `
+    + `may move more than ${a.turnover_cap_pct.toFixed(0)}% of the portfolio — so this is a `
+    + `first step from cash, not a finished portfolio. `));
+  if (a.declined.length) {
+    why.appendChild(document.createTextNode(
+      `${a.declined.length} of the ${a.examined} names were examined and declined `
+      + `(${a.declined.join(", ")}) — the council looked and found no majority.`));
+  }
+  host.appendChild(why);
+
+  const note = el2("p", "caveat",
+    "Paper only — nothing here places an order. It assumes you start from cash "
+    + "and hold nothing else, because this system has never seen your actual "
+    + "holdings. Costs are modelled at 5bps slippage plus 1bps commission.");
+  host.appendChild(note);
+}
+
+async function loadAllocation() {
+  const button = el("run-allocation");
+  const input = el("invest-amount");
+  const cash = Number(input.value);
+  if (!isFinite(cash) || cash < 100) {
+    el("alloc-body").textContent = "";
+    el("alloc-body").appendChild(el2("div", "msg",
+      "Enter an amount of $100 or more."));
+    return;
+  }
+
+  button.disabled = true;
+  const original = button.textContent;
+  button.textContent = "Planning…";
+  try {
+    const a = await getJSON(`/api/allocation?cash=${encodeURIComponent(cash)}`);
+    renderAllocation(a);
+    localStorage.setItem("investAmount", String(cash));
+    button.textContent = "Re-plan";
+  } catch (err) {
+    el("alloc-body").textContent = "";
+    el("alloc-body").appendChild(el2("div", "msg", "Plan failed: " + err.message));
+    button.textContent = original;
+    console.error(err);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 /* ── the four council layouts ────────────────────────────────────
@@ -1840,6 +2031,18 @@ window.addEventListener("resize", () => {
     drawReturns(el("returns-fig"), state.symbols);
     if (state.universe) drawUniverseStance(el("universe-fig"), state.universe);
   }, 140);
+});
+
+/* Runs on demand, like the universe sweep: a plan is twenty instruments
+   through fourteen agents and the risk gate, and making every page load wait
+   ~1s for a number nobody asked for yet is the wrong default. The amount
+   itself is restored, so the button is one click rather than one click and
+   some retyping. */
+el("invest-amount").value = String(
+  Number(localStorage.getItem("investAmount")) || 10000);
+el("run-allocation").addEventListener("click", loadAllocation);
+el("invest-amount").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") loadAllocation();
 });
 
 load({ keepSymbol: false });

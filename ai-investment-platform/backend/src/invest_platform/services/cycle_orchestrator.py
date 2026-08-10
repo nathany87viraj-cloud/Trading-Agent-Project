@@ -117,7 +117,7 @@ def paper_portfolio(
     )
 
 
-def _latest_prices(
+def latest_prices(
     conn: sqlite3.Connection, instrument_ids: list[str], as_of: datetime
 ) -> dict[str, Money]:
     """
@@ -245,7 +245,7 @@ def run_cycle(
     instrument_ids = sorted(
         set(by_instrument) | {p.instrument_id for p in portfolio.positions if not p.is_flat}
     )
-    prices = _latest_prices(conn, instrument_ids, as_of)
+    prices = latest_prices(conn, instrument_ids, as_of)
     # Sectors likewise cover the whole book: the concentration rule is checked
     # on the resulting portfolio, so a held position missing a sector would be
     # silently excluded from its sector's total.

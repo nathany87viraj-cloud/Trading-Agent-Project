@@ -21,6 +21,7 @@ Run it:
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -29,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from invest_platform.infrastructure.db import queries
 from invest_platform.infrastructure.db.session import get_connection
-from invest_platform.services import council_service
+from invest_platform.services import allocation_service, council_service
 
 # The window the ingestion script pulls (backend/scripts/ingest_prices.py).
 # Kept as the default here so the dashboard shows exactly what was ingested.
@@ -179,6 +180,38 @@ def track_record() -> dict:
             "span_end": row["span_end"],
             "computed_at": row["computed_at"],
         }
+    finally:
+        conn.close()
+
+
+@app.get("/api/allocation")
+def allocation(
+    cash: float = Query(
+        10000,
+        description=(
+            "Cash to allocate, in dollars. The plan starts from an all-cash "
+            "book: this answers 'if you began today with $X', not 'rebalance "
+            "what you already hold' — nothing here has ever seen your holdings."
+        ),
+    ),
+) -> dict:
+    """
+    What the council would actually buy with a given amount of money.
+
+    Runs one real paper cycle — council, aggregation, risk gate, execution —
+    rather than re-deriving weights, so the numbers match what the paper book
+    does instead of being a second, friendlier calculation. Nothing is
+    persisted and no real order is ever placed.
+
+    Takes ~1s: twenty instruments, fourteen agents each.
+    """
+    conn = get_connection()
+    try:
+        # str() first: float -> Decimal directly carries the binary
+        # representation error into money math the rest of the stack forbids.
+        return allocation_service.plan_allocation(conn, Decimal(str(cash)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
 
