@@ -541,20 +541,6 @@
     </details>
   </section>
 
-  <section class="card">
-    <header>
-      <div>
-        <h2>Return across the window</h2>
-        <div class="note" id="returns-note">First close to last close, per instrument.</div>
-      </div>
-    </header>
-    <figure id="returns-fig" aria-label="Percent return per instrument across the selected window"></figure>
-    <details class="table-view">
-      <summary>Table view — all instruments</summary>
-      <div class="scroll"><table id="returns-table"></table></div>
-    </details>
-  </section>
-
 </div>
 
 <div class="tip" id="tip" role="status" aria-live="polite"></div>
@@ -825,98 +811,6 @@ function drawVolume(fig, bars) {
   lab.textContent = fmtCompact(vMax);
   svg.appendChild(lab);
   svg.appendChild(svgEl("line", { class: "axis-line", x1: M.left, x2: M.left + iw, y1: M.top + ih, y2: M.top + ih }));
-  fig.appendChild(svg);
-}
-
-/* ── returns: horizontal bars, diverging about zero ─────────────── */
-function drawReturns(fig, rows) {
-  fig.textContent = "";
-  if (!rows.length) return;
-
-  const sorted = [...rows].sort((a, b) => b.pct_change - a.pct_change);
-  const W = fig.clientWidth || 900;
-  const rowH = 26;
-  const M = { top: 8, right: 16, bottom: 22, left: 56 };
-  const H = M.top + sorted.length * rowH + M.bottom;
-  const iw = W - M.left - M.right;
-
-  // The zero line sits where the data puts it, not at the midpoint. Pinning
-  // it to the centre would waste half the width whenever the window is
-  // mostly up (or mostly down) and visually imply a symmetric range that
-  // isn't there. Each arm gets width in proportion to its own extent, plus
-  // headroom for the direct value labels.
-  const pcts = sorted.map((r) => r.pct_change);
-  const posMax = Math.max(0, ...pcts);
-  const negMax = Math.max(0, ...pcts.map((v) => -v));
-  const total = (posMax + negMax) || 1;
-  // Reserve ~62px per populated arm so a value label never runs off the edge.
-  const labelRoom = (posMax > 0 ? 62 : 0) + (negMax > 0 ? 62 : 0);
-  const plot = Math.max(80, iw - labelRoom);
-  const scale = plot / total;
-  const zero = M.left + (negMax > 0 ? negMax * scale + 62 : 0);
-  const X = (v) => zero + v * scale;
-
-  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" });
-
-  for (const t of niceTicks(-negMax, posMax, 6)) {
-    if (t < -negMax || t > posMax) continue;
-    svg.appendChild(svgEl("line", { class: "tick-line", x1: X(t), x2: X(t), y1: M.top, y2: M.top + sorted.length * rowH }));
-    const lab = svgEl("text", { x: X(t), y: H - 6, "text-anchor": "middle" });
-    lab.textContent = (t > 0 ? "+" : "") + t.toFixed(0) + "%";
-    svg.appendChild(lab);
-  }
-
-  sorted.forEach((r, i) => {
-    const up = r.pct_change >= 0;
-    const color = up ? "var(--pos)" : "var(--neg)";
-    // 2px surface gap top and bottom keeps neighbours distinct without a
-    // stroke; ≤24px thick, so the row's leftover height stays as air.
-    const bh = Math.min(24, rowH - 8);
-    const y = M.top + i * rowH + (rowH - bh) / 2;
-    const x0 = up ? zero : X(r.pct_change);
-    const w = Math.abs(X(r.pct_change) - zero);
-
-    const g = svgEl("g", { tabindex: "0", role: "listitem", style: "cursor:default" });
-    // Full-row transparent hit area — bigger than the mark, so a 1% bar is
-    // still reliably hoverable.
-    g.appendChild(svgEl("rect", { x: M.left, y: M.top + i * rowH, width: iw, height: rowH, fill: "transparent" }));
-    // 4px rounded data-end, square at the baseline: draw a rounded rect and
-    // cover the zero-side corners.
-    g.appendChild(svgEl("rect", { x: x0, y, width: Math.max(w, 1), height: bh, rx: 4, fill: color }));
-    if (w > 4) {
-      g.appendChild(svgEl("rect", { x: up ? zero : zero - 4, y, width: 4, height: bh, fill: color }));
-    }
-
-    const name = svgEl("text", { class: "bar-name", x: M.left - 10, y: y + bh / 2 + 4, "text-anchor": "end" });
-    name.textContent = r.symbol;
-    // Direct value labels on every bar: they double as the relief for the
-    // sub-3:1 contrast case and keep identity off color alone.
-    const val = svgEl("text", {
-      class: "bar-value",
-      x: up ? X(r.pct_change) + 7 : X(r.pct_change) - 7,
-      y: y + bh / 2 + 4,
-      "text-anchor": up ? "start" : "end",
-    });
-    val.textContent = fmtPct(r.pct_change);
-    g.append(name, val);
-
-    const detail = (ev) => {
-      const box = g.getBoundingClientRect();
-      showTip(ev.clientX ?? box.right, ev.clientY ?? box.top + box.height, `${r.symbol} · ${r.sector}`, [
-        { label: "Return", value: fmtPct(r.pct_change), color },
-        { label: "First close", value: fmtUSD(r.first_close) },
-        { label: "Last close", value: fmtUSD(r.last_close) },
-        { label: "Bars", value: fmtInt(r.bars) },
-      ]);
-    };
-    g.addEventListener("pointermove", detail);
-    g.addEventListener("focus", detail);
-    g.addEventListener("pointerleave", hideTip);
-    g.addEventListener("blur", hideTip);
-    svg.appendChild(g);
-  });
-
-  svg.appendChild(svgEl("line", { class: "axis-line", x1: zero, x2: zero, y1: M.top, y2: M.top + sorted.length * rowH }));
   fig.appendChild(svg);
 }
 
@@ -1804,22 +1698,6 @@ function renderPriceCard() {
   ], [...bars].reverse());
 }
 
-function renderReturnsCard() {
-  drawReturns(el("returns-fig"), state.symbols);
-  const cov = state.symbols[0];
-  el("returns-note").textContent = cov
-    ? `First close to last close, per instrument · ${state.months}-month window`
-    : "No data.";
-  drawTable(el("returns-table"), [
-    { label: "Symbol", get: (r) => r.symbol },
-    { label: "Sector", get: (r) => r.sector },
-    { label: "Bars", get: (r) => fmtInt(r.bars) },
-    { label: "First close", get: (r) => fmtUSD(r.first_close) },
-    { label: "Last close", get: (r) => fmtUSD(r.last_close) },
-    { label: "Return", get: (r) => fmtPct(r.pct_change) },
-  ], [...state.symbols].sort((a, b) => b.pct_change - a.pct_change));
-}
-
 /* ── data loading ───────────────────────────────────────────────── */
 async function getJSON(url) {
   const res = await fetch(url);
@@ -1832,7 +1710,7 @@ function setStale(on) {
   // a date that is no longer plotted -- worse than no tooltip. Its owning
   // mark is about to be replaced, so no pointerleave will ever fire for it.
   if (on) hideTip();
-  for (const id of ["price-fig", "volume-fig", "returns-fig", "tiles"]) {
+  for (const id of ["price-fig", "volume-fig", "tiles"]) {
     el(id).classList.toggle("stale", on);
   }
 }
@@ -1870,7 +1748,6 @@ async function load({ keepSymbol = true } = {}) {
 
     renderTiles(cov);
     renderPriceCard();
-    renderReturnsCard();
     // The council is independent of the price window: agents read the whole
     // available history and the point-in-time archive, not the chart's slice.
     // So it is fetched separately and a window change doesn't re-run it.
@@ -2028,7 +1905,6 @@ window.addEventListener("resize", () => {
     hideTip();
     drawPrice(el("price-fig"), state.bars, state.chartType);
     drawVolume(el("volume-fig"), state.bars);
-    drawReturns(el("returns-fig"), state.symbols);
     if (state.universe) drawUniverseStance(el("universe-fig"), state.universe);
   }, 140);
 });
