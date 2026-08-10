@@ -516,7 +516,6 @@ const PRESETS = [
 const state = {
   months: 23, symbol: null, bars: [], symbols: [], chartType: "line",
   universe: null,   // council sweep result; null until explicitly requested
-  agentKeys: null,  // null = the full deterministic council
   council: null,    // last council payload, so switching view needs no refetch
   trackRecord: null, // cached: changes only when the archive or agents change
   // Remembered across visits — retyping your portfolio size every reload is a
@@ -524,13 +523,6 @@ const state = {
   investAmount: Number(localStorage.getItem("investAmount")) || 10000,
   councilView: "A", // A grid · B ranked · C evidence · D face-off
 };
-
-// `?agents=` for the current selection, or "" for all. Shared by the per-symbol
-// council and the universe sweep so the two are always over the same roster —
-// comparing a 2-agent sweep against a 14-agent card would be meaningless.
-function agentParam(prefix = "&") {
-  return state.agentKeys ? prefix + "agents=" + state.agentKeys.join(",") : "";
-}
 
 /* ── formatting ─────────────────────────────────────────────────── */
 const fmtUSD = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -900,20 +892,17 @@ function renderCouncil(data) {
     `${data.coverage.fundamental_metrics} fundamentals, ` +
     `${data.coverage.news_items} headlines in context`;
 
-  // A subset changes what every number below MEANS, so say so loudly rather
-  // than leaving the reader to notice the row count changed.
+  // The dashboard always asks for the full roster, so `is_subset` should never
+  // be true here. It is still checked rather than assumed: the API accepts an
+  // `agents=` filter for research use, and a card silently reporting a partial
+  // council as if it were the whole one is the failure worth guarding against.
   const warn = el("subset-warning");
   warn.hidden = !r.is_subset;
   if (r.is_subset) {
-    const oneSided = r.bulls === 0 || r.bears === 0;
     warn.textContent =
       `Running ${r.ran.length} of ${r.deterministic_available} agents. ` +
       `Every figure on this card — net stance, tallies, weights — is computed ` +
-      `over just these ${r.ran.length}, and is not comparable with a full-council run.` +
-      (oneSided
-        ? ` This selection is ${r.bulls === 0 ? "bears" : "bulls"} only, so it ` +
-          `cannot produce a ${r.bulls === 0 ? "long" : "short"} view whatever the data says.`
-        : "");
+      `over just these ${r.ran.length}, and is not comparable with a full-council run.`;
   }
 
   // Tally. Net stance is stated as summed weights, which is what an aggregator
@@ -1730,7 +1719,7 @@ async function loadCouncil() {
   host.classList.add("stale");
   try {
     renderCouncil(await getJSON(
-      `/api/council/${encodeURIComponent(state.symbol)}?${agentParam("")}`));
+      `/api/council/${encodeURIComponent(state.symbol)}`));
   } catch (err) {
     host.textContent = "";
     const p = el2("div", "msg", "Could not load the council: " + err.message);
@@ -1793,70 +1782,26 @@ for (const [key, cfg] of Object.entries(COUNCIL_VIEWS)) {
   viewToggle.appendChild(b);
 }
 
-/* ── agent selector ──────────────────────────────────────────────
-   Options are WHICH agents, never HOW MANY. A count control would slice the
-   roster in order — and the roster is seven bulls followed by seven bears, so
-   "run 2" would hand you two bulls: a council with no mechanism for reaching a
-   short view, and a test that reads bullish for reasons unrelated to the data.
-   Mirror pairs are the meaningful small councils: same signals, opposite
-   question, so either conclusion stays reachable.                          */
-async function initAgentFilter() {
-  const sel = el("agent-filter");
-  let presets;
-  try {
-    presets = await getJSON("/api/council-presets");
-  } catch (err) {
-    sel.disabled = true;
-    console.error("agent presets unavailable", err);
-    return;
-  }
+/* ── amount to invest ────────────────────────────────────────────
+   The one control on the council card. It changes nothing the agents compute
+   — the council always runs its full deterministic roster — it changes what
+   the verdict's percentage is a percentage OF, which is the number a reader
+   actually acts on. Re-rendering from the cached payload keeps it instant:
+   no refetch, because no agent input has changed.                          */
+function initInvestAmount() {
+  const input = el("invest-amount");
+  input.value = String(state.investAmount);
 
-  const add = (parent, label, value) => {
-    const o = document.createElement("option");
-    o.textContent = label;
-    o.value = value;
-    parent.appendChild(o);
-    return o;
-  };
-  const group = (label) => {
-    const g = document.createElement("optgroup");
-    g.label = label;
-    sel.appendChild(g);
-    return g;
-  };
-
-  sel.textContent = "";
-  add(sel, `All ${presets.all.length} deterministic`, "");
-
-  const pairs = group("Mirror pairs (bull vs bear, same signals)");
-  for (const p of presets.mirror_pairs) {
-    const bull = presets.agents.find((a) => a.key === p.bull);
-    const bear = presets.agents.find((a) => a.key === p.bear);
-    add(pairs,
-      `${bull.display_name.replace(" (bull)", "")} vs ` +
-      `${bear.display_name.replace(" (bear)", "")}  ·  ${p.signals.join(", ")}`,
-      [p.bull, p.bear].join(","));
-  }
-
-  const single = group("One agent only");
-  for (const a of presets.agents) {
-    add(single, `${a.display_name}  ·  ${a.signals.join(", ")}`, a.key);
-  }
-
-  // One-sided groups last: they're occasionally useful for inspecting a whole
-  // side, but they cannot reach the opposite conclusion, so they should not sit
-  // where someone reaches for them by accident.
-  const sided = group("One side only — cannot reach the opposite view");
-  add(sided, `All ${presets.bulls.length} bulls`, presets.bulls.join(","));
-  add(sided, `All ${presets.bears.length} bears`, presets.bears.join(","));
-
-  sel.addEventListener("change", async () => {
-    state.agentKeys = sel.value ? sel.value.split(",") : null;
-    await loadCouncil();
-    // The universe sweep is only refreshed if it is already on screen —
-    // silently re-running 20 councils on a dropdown change would be a
-    // surprising half-second stall.
-    if (state.universe) el("load-universe").click();
+  input.addEventListener("input", () => {
+    // A blank or negative field is a mid-typing state, not a value: fall back
+    // to 0 so the verdict reads "$0" rather than "$NaN", and keep the last
+    // usable number in storage until a real one replaces it.
+    const raw = Number(input.value);
+    state.investAmount = isFinite(raw) && raw > 0 ? raw : 0;
+    if (state.investAmount > 0) {
+      localStorage.setItem("investAmount", String(state.investAmount));
+    }
+    if (state.council) renderVerdict(state.council);
   });
 }
 
@@ -1901,7 +1846,7 @@ el("load-universe").addEventListener("click", async () => {
   const original = button.textContent;
   button.textContent = "Running…";
   try {
-    state.universe = await getJSON("/api/council?" + agentParam(""));
+    state.universe = await getJSON("/api/council");
     drawUniverseStance(fig, state.universe);
     drawTable(el("universe-table"), [
       { label: "Symbol", get: (r) => r.symbol },
@@ -1942,7 +1887,7 @@ window.addEventListener("resize", () => {
   }, 140);
 });
 
-initAgentFilter();
+initInvestAmount();
 load({ keepSymbol: false });
 </script>
 </body>
