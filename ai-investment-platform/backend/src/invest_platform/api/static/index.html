@@ -414,8 +414,12 @@
         <div class="note" id="council-note"></div>
       </div>
       <label class="field">
-        <span>Agents</span>
-        <select id="agent-filter" aria-label="Which agents to run"></select>
+        <span>Amount to invest</span>
+        <span class="money-input">
+          <span class="cur">$</span>
+          <input id="invest-amount" type="number" min="0" step="500" value="10000"
+                 inputmode="numeric" aria-label="Amount available to invest">
+        </span>
       </label>
     </header>
     <p class="caveat subset" id="subset-warning" hidden></p>
