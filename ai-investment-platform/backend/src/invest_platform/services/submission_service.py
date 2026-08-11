@@ -328,6 +328,43 @@ def resolve_matured(
 
 # ── scorecard ────────────────────────────────────────────────────────────
 
+# Confidence bands for the reliability curve. Ten-point bands from the 0.5
+# floor: narrower would scatter a few hundred calls too thin to read, wider
+# would hide the thing the curve exists to show.
+CALIBRATION_BANDS = ((0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.0))
+
+
+def _calibration_buckets(scored: list[Any]) -> list[dict[str, Any]]:
+    """
+    Observed accuracy within each stated-confidence band.
+
+    This is the reliability curve, and it answers a question the headline
+    averages cannot: a predictor can average 65% stated against 65% actual
+    while being wildly wrong at both ends — badly underconfident on the calls
+    they hedged and badly overconfident on the ones they were sure about. The
+    averages cancel; the curve shows it.
+
+    Bands with no calls are omitted rather than plotted at zero, which would
+    read as "always wrong here" instead of "never said this".
+    """
+    out = []
+    for lo, hi in CALIBRATION_BANDS:
+        # Upper edge inclusive on the last band so 1.0 lands somewhere.
+        rows = [
+            r for r in scored
+            if lo <= r["confidence"] < hi or (hi == 1.0 and r["confidence"] == 1.0)
+        ]
+        if not rows:
+            continue
+        out.append({
+            "band_low": lo,
+            "band_high": hi,
+            "n": len(rows),
+            "stated_confidence": sum(r["confidence"] for r in rows) / len(rows),
+            "accuracy": sum(1 for r in rows if r["directional_hit"]) / len(rows),
+        })
+    return out
+
 def scorecard(
     conn: sqlite3.Connection, tenant: Tenant, *, predictor: str | None = None
 ) -> dict[str, Any]:
@@ -416,6 +453,7 @@ def scorecard(
         "stated_confidence": stated,
         "baseline_accuracy": baseline,
         "edge_vs_baseline": accuracy - baseline,
+        "calibration": _calibration_buckets(scored),
         # Confidence minus accuracy. Positive is overconfidence, which is the
         # direction that costs money: it inflates position sizes.
         "overconfidence": stated - accuracy,
