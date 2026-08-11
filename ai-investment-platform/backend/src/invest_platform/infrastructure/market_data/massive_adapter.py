@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -126,6 +127,29 @@ def api_key() -> str:
 
 # ── HTTP ─────────────────────────────────────────────────────────────────
 
+def _ssl_context() -> "ssl.SSLContext":
+    """
+    A TLS context that trusts a real CA bundle.
+
+    Python installed from python.org on macOS does not read the system
+    keychain; it expects `Install Certificates.command` to have been run, and
+    when it has not, every HTTPS request through `urllib` fails with
+    CERTIFICATE_VERIFY_FAILED. `requests` sidesteps this by bundling certifi,
+    which is why yfinance works on the same machine where this would not --
+    an inconsistency that looks like "the new adapter is broken" rather than
+    "this Python has no trust store".
+
+    certifi is a soft dependency: used when present (it always is here, pulled
+    in by requests via yfinance), with the system context as the fallback so
+    this module still imports and runs with nothing installed.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
 def _default_get(url: str, key: str) -> tuple[int, dict[str, Any]]:
     """
     One GET. Returns (status, parsed body).
@@ -136,7 +160,7 @@ def _default_get(url: str, key: str) -> tuple[int, dict[str, Any]]:
     """
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=60, context=_ssl_context()) as resp:
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         body: dict[str, Any] = {}
@@ -145,6 +169,17 @@ def _default_get(url: str, key: str) -> tuple[int, dict[str, Any]]:
         except Exception:
             pass
         return exc.code, body
+    except urllib.error.URLError as exc:
+        # Surface the trust-store case with the fix, rather than a stack trace
+        # ending in _ssl.c that reads as a code bug.
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc.reason):
+            raise MassiveError(
+                "TLS certificate verification failed. This Python has no usable "
+                "CA bundle — on macOS, run:\n"
+                "  /Applications/Python 3.12/Install Certificates.command\n"
+                "or install certifi into the venv: pip install certifi"
+            ) from exc
+        raise MassiveError(f"Could not reach Massive: {exc.reason}") from exc
 
 
 # Injectable so the retry and pagination logic below can be exercised without

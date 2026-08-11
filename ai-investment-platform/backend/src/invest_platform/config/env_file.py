@@ -19,9 +19,31 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# backend/src/invest_platform/config/env_file.py -> repo root is 5 up.
-_REPO_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_ENV_PATH = _REPO_ROOT / ".env"
+# backend/src/invest_platform/config/env_file.py
+#   parents[0]=config [1]=invest_platform [2]=src [3]=backend [4]=ai-investment-platform
+#
+# "The repo root" is ambiguous here and that ambiguity is not the user's
+# problem to solve. The Python package root is ai-investment-platform/; the
+# GIT root is its parent, since the checkout contains .github/ and .claude/
+# alongside it. Both are places a person will reasonably put a .env, and an
+# earlier version of this file looked in only one of them -- so a correctly
+# written key sat one directory away from where the loader looked, and the
+# error message said "no API key", which is true and useless.
+#
+# Search outward from the package root instead. Nearest wins, so a
+# project-local file beats one at the top when both exist.
+_PACKAGE_ROOT = Path(__file__).resolve().parents[4]
+SEARCH_DIRS: tuple[Path, ...] = (_PACKAGE_ROOT, _PACKAGE_ROOT.parent)
+DEFAULT_ENV_PATH = _PACKAGE_ROOT / ".env"
+
+
+def find_env_file(dirs: tuple[Path, ...] | None = None) -> Path | None:
+    """The first `.env` in the search path, or None."""
+    for directory in (dirs or SEARCH_DIRS):
+        candidate = directory / ".env"
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def load_env_file(path: Path | None = None) -> list[str]:
@@ -32,8 +54,8 @@ def load_env_file(path: Path | None = None) -> list[str]:
     script that refused to start without a `.env` would be broken exactly
     where it matters most.
     """
-    path = path or DEFAULT_ENV_PATH
-    if not path.exists():
+    path = path or find_env_file()
+    if path is None or not path.exists():
         return []
 
     loaded: list[str] = []

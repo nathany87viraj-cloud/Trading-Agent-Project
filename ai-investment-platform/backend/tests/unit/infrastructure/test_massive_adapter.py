@@ -195,3 +195,64 @@ class TestInterfaceParity:
             ma.fetch_intraday_bars("AAPL", days=0, key="k")
         with pytest.raises(ValueError, match="months must be >= 1"):
             ma.fetch_daily_bars("AAPL", months=0, key="k")
+
+
+class TestTransportFailures:
+    """
+    Network-layer failures that arrive as URLError rather than a status code.
+    Worth translating because the raw traceback ends inside _ssl.c and reads
+    as a bug in this code rather than a machine configuration problem.
+    """
+
+    @staticmethod
+    def _urlopen_raising(monkeypatch, exc):
+        import urllib.request
+
+        def boom(*_args, **_kwargs):
+            raise exc
+        monkeypatch.setattr(urllib.request, "urlopen", boom)
+
+    def test_a_missing_trust_store_explains_the_fix(self, monkeypatch):
+        """
+        python.org's macOS build ships no usable CA bundle until
+        Install Certificates.command is run, so urllib fails where requests
+        (and therefore yfinance) succeeds on the same machine. That asymmetry
+        reads as "the new adapter is broken" unless the error says otherwise.
+        """
+        import urllib.error
+        self._urlopen_raising(monkeypatch, urllib.error.URLError(
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"))
+
+        with pytest.raises(ma.MassiveError, match="Install Certificates|certifi"):
+            ma._default_get("https://api.polygon.io/x", "k")
+
+    def test_other_network_errors_are_wrapped_not_leaked(self, monkeypatch):
+        import urllib.error
+        self._urlopen_raising(
+            monkeypatch, urllib.error.URLError("Name or service not known"))
+
+        with pytest.raises(ma.MassiveError, match="Could not reach Massive"):
+            ma._default_get("https://api.polygon.io/x", "k")
+
+
+class TestEnvFileDiscovery:
+    """
+    'The repo root' is ambiguous: the Python package root and the git root are
+    different directories here, and a key written to the wrong one produced a
+    'no API key' error that was true and useless.
+    """
+
+    def test_finds_a_dotenv_in_either_root(self, tmp_path):
+        from invest_platform.config import env_file
+
+        package_root, git_root = tmp_path / "pkg", tmp_path
+        package_root.mkdir()
+
+        assert env_file.find_env_file((package_root, git_root)) is None
+
+        (git_root / ".env").write_text("A=1\n")
+        assert env_file.find_env_file((package_root, git_root)) == git_root / ".env"
+
+        # Nearest wins when both exist, so a project-local file beats the top.
+        (package_root / ".env").write_text("A=2\n")
+        assert env_file.find_env_file((package_root, git_root)) == package_root / ".env"
