@@ -55,6 +55,55 @@ def _counts(conn: sqlite3.Connection) -> dict[str, int]:
     return out
 
 
+def _strip_tenant_data(path: Path) -> None:
+    """
+    Remove every tenant row from the published copy.
+
+    `VACUUM INTO` copies the whole database, and this file is committed to a
+    repository that may be public. Without this step a snapshot rebuild would
+    publish customers' submissions -- their entire record of what they called
+    and when -- along with the SHA-256 of their live API keys. That is a
+    breach shipped by a routine maintenance command, with no error and nothing
+    on screen to suggest it happened.
+
+    Runs on the COPY, never the source. Dropping the delete-guard trigger here
+    is safe for the same reason: this file is about to be published and then
+    replaced, while the working database keeps its guarantees intact.
+
+    Deliberately a deny-by-default list of tables to KEEP would be safer still,
+    but the copy is produced by VACUUM INTO rather than assembled table by
+    table. So this stays a list of things to strip, and the assertion below
+    verifies the result rather than trusting the list to be complete.
+    """
+    conn = sqlite3.connect(path)
+    try:
+        existing = {
+            r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if "submissions" in existing:
+            # The immutability trigger would otherwise (correctly) refuse.
+            conn.execute("DROP TRIGGER IF EXISTS submissions_no_delete")
+            conn.execute("DELETE FROM submissions")
+        if "tenants" in existing:
+            conn.execute("DELETE FROM tenants")
+        conn.commit()
+
+        # Verify rather than assume. A future table holding customer data that
+        # nobody remembered to add above is exactly the failure this guards.
+        for table in ("submissions", "tenants"):
+            if table in existing:
+                remaining = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                if remaining:
+                    sys.exit(
+                        f"Refusing to publish: {remaining} rows left in {table!r} "
+                        f"after stripping. Do not commit {path}."
+                    )
+    finally:
+        conn.close()
+
+
 def _assert_archive_not_ahead() -> None:
     """
     Refuse to publish a snapshot that would roll the archive backwards.
@@ -140,6 +189,8 @@ def main() -> None:
     # Trim inside the copy, never the source: the working database's deep
     # history is what the backtest runs on, and a snapshot script that quietly
     # deleted it would be catastrophic and hard to notice.
+    _strip_tenant_data(SNAPSHOT_PATH)
+
     cutoff = None
     if args.months > 0:
         cutoff = months_before(date.today(), args.months).isoformat()

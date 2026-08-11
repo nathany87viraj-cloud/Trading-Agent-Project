@@ -24,13 +24,18 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from invest_platform.infrastructure.db import queries
 from invest_platform.infrastructure.db.session import get_connection
-from invest_platform.services import allocation_service, council_service
+from invest_platform.services import (
+    allocation_service,
+    council_service,
+    submission_service,
+)
 
 # The window the ingestion script pulls (backend/scripts/ingest_prices.py).
 # Kept as the default here so the dashboard shows exactly what was ingested.
@@ -223,6 +228,120 @@ def council_presets() -> dict:
     agent list for building a custom selection.
     """
     return council_service.presets()
+
+
+# ── submissions: the scored record of an outside predictor's calls ───────
+#
+# Versioned under /api/v1 because this is the surface an outside system codes
+# against; the dashboard routes above are internal and can change freely.
+
+
+class SubmissionIn(BaseModel):
+    """
+    One call.
+
+    There is deliberately no timestamp field. The server clocks every
+    submission, because a caller who can set their own `as_of` can backdate a
+    call after seeing how it turned out — which would make every number this
+    platform reports worthless.
+    """
+
+    predictor: str = Field(..., min_length=1, max_length=200,
+                           description="Analyst, model, or desk making the call.")
+    symbol: str = Field(..., min_length=1, max_length=16)
+    direction: str = Field(..., description="LONG, SHORT, or FLAT")
+    confidence: float = Field(..., ge=0.5, le=1.0,
+                              description="P(the stated direction is right). 0.5 is a coin flip.")
+    horizon_days: int = Field(..., ge=1, le=750,
+                              description="Trading sessions, not calendar days.")
+    rationale: str | None = Field(None, max_length=10_000)
+    evidence: list[dict] | None = Field(
+        None, description="What the call relied on, stored verbatim as claimed."
+    )
+
+
+def _tenant(conn, api_key: str | None):
+    tenant = submission_service.authenticate(conn, api_key)
+    if tenant is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid API key. Pass it in the X-API-Key header.",
+        )
+    return tenant
+
+
+@app.post("/api/v1/predictions", status_code=201)
+def create_prediction(
+    body: SubmissionIn, x_api_key: str | None = Header(None)
+) -> dict:
+    """
+    Record a call. The response carries the server timestamp it was locked at.
+
+    Once stored the claim cannot be edited or deleted — that is enforced by
+    database triggers, not by this endpoint declining to offer the option.
+    """
+    conn = get_connection()
+    try:
+        tenant = _tenant(conn, x_api_key)
+        return submission_service.submit(
+            conn, tenant,
+            predictor=body.predictor, symbol=body.symbol,
+            direction=body.direction, confidence=body.confidence,
+            horizon_days=body.horizon_days, rationale=body.rationale,
+            evidence=body.evidence,
+        )
+    except submission_service.SubmissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@app.get("/api/v1/predictions")
+def list_predictions(
+    predictor: str | None = Query(None),
+    limit: int = Query(100, ge=1, le=1000),
+    x_api_key: str | None = Header(None),
+) -> list[dict]:
+    """Your calls, newest first. Scoped to your tenant in SQL."""
+    conn = get_connection()
+    try:
+        return submission_service.list_submissions(
+            conn, _tenant(conn, x_api_key), predictor=predictor, limit=limit
+        )
+    finally:
+        conn.close()
+
+
+@app.post("/api/v1/predictions/resolve")
+def resolve_predictions(x_api_key: str | None = Header(None)) -> dict:
+    """
+    Score every call whose horizon has elapsed.
+
+    Idempotent: still-pending calls are left alone, and the database refuses
+    to rescore one already resolved.
+    """
+    conn = get_connection()
+    try:
+        return submission_service.resolve_matured(conn, _tenant(conn, x_api_key))
+    finally:
+        conn.close()
+
+
+@app.get("/api/v1/scorecard")
+def get_scorecard(
+    predictor: str | None = Query(None), x_api_key: str | None = Header(None)
+) -> dict:
+    """
+    Accuracy, stated confidence, and the always-long baseline over the same
+    windows — the three numbers that make each other mean something.
+    """
+    conn = get_connection()
+    try:
+        return submission_service.scorecard(
+            conn, _tenant(conn, x_api_key), predictor=predictor
+        )
+    finally:
+        conn.close()
 
 
 # Mounted after the API routes so it can never shadow them.

@@ -350,3 +350,104 @@ CREATE TABLE IF NOT EXISTS council_track_record (
     span_start         TEXT,
     span_end           TEXT
 );
+
+
+-- ── Submissions: calls made by an outside predictor ─────────────────────
+--
+-- `agent_predictions` records what THIS system's agents said during a run.
+-- These are what somebody else said, submitted over the API, and they carry
+-- a different obligation: the whole value of the record is that the claimant
+-- cannot revise it once the outcome is known.
+--
+-- Kept in its own table rather than folded into `agent_predictions` for
+-- three reasons: the lifecycle differs (external, immutable, tenant-scoped),
+-- snapshot_for_deploy.py deletes `agent_predictions` wholesale when it
+-- publishes, and mixing a customer's record of account with this project's
+-- own backtest scratch data is the kind of thing that is fine right up until
+-- it is a disaster.
+
+CREATE TABLE IF NOT EXISTS tenants (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    -- SHA-256 of the API key. The key itself is shown once at creation and
+    -- never stored: a leaked database should not hand over live credentials.
+    api_key_hash TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL,
+    is_active    INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS submissions (
+    id             TEXT PRIMARY KEY,
+    tenant_id      TEXT NOT NULL REFERENCES tenants(id),
+    -- Who made the call: an analyst, a model version, a desk. Free text
+    -- because the tenant owns the meaning of it, not us.
+    predictor      TEXT NOT NULL,
+    instrument_id  TEXT NOT NULL REFERENCES instruments(id),
+
+    -- SERVER clock, always. A client-supplied timestamp would let a caller
+    -- backdate a call after seeing how it turned out, which would make every
+    -- number downstream of this table worthless.
+    submitted_at   TEXT NOT NULL,
+
+    direction      TEXT NOT NULL,      -- LONG | SHORT | FLAT
+    -- P(the stated direction is correct). 0.5 is a coin flip; below that the
+    -- caller should have stated the opposite direction instead.
+    confidence     REAL NOT NULL,
+    horizon_days   INTEGER NOT NULL,
+    rationale      TEXT,
+    -- JSON array of {metric, value, source} the caller says they relied on.
+    -- Stored verbatim: this is the claim, and checking it against the archive
+    -- is a separate step that must not be able to alter what was claimed.
+    evidence       TEXT,
+
+    -- Resolution, written once when the horizon elapses. NULL until then.
+    resolved_at        TEXT,
+    forward_return_pct REAL,
+    sessions_elapsed   INTEGER,
+    directional_hit    INTEGER,
+    brier              REAL,
+    score_status       TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_submissions_tenant
+    ON submissions (tenant_id, submitted_at);
+CREATE INDEX IF NOT EXISTS idx_submissions_unresolved
+    ON submissions (resolved_at) WHERE resolved_at IS NULL;
+
+-- Immutability, enforced by the database rather than by everyone remembering.
+-- Application-level discipline is exactly what an auditor cannot verify; a
+-- trigger is checkable by anyone with a SQL prompt. `IS NOT` rather than `<>`
+-- because NULL <> NULL is NULL, which would let a nullable field slip through.
+CREATE TRIGGER IF NOT EXISTS submissions_claim_is_immutable
+BEFORE UPDATE ON submissions
+FOR EACH ROW
+WHEN OLD.tenant_id     IS NOT NEW.tenant_id
+  OR OLD.predictor     IS NOT NEW.predictor
+  OR OLD.instrument_id IS NOT NEW.instrument_id
+  OR OLD.submitted_at  IS NOT NEW.submitted_at
+  OR OLD.direction     IS NOT NEW.direction
+  OR OLD.confidence    IS NOT NEW.confidence
+  OR OLD.horizon_days  IS NOT NEW.horizon_days
+  OR OLD.rationale     IS NOT NEW.rationale
+  OR OLD.evidence      IS NOT NEW.evidence
+BEGIN
+    SELECT RAISE(ABORT,
+        'submission is immutable: the claim cannot be edited after it is made');
+END;
+
+-- Resolution happens once. Re-resolving would let a caller re-run scoring
+-- until it produced a number they liked.
+CREATE TRIGGER IF NOT EXISTS submissions_resolve_once
+BEFORE UPDATE ON submissions
+FOR EACH ROW
+WHEN OLD.resolved_at IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'submission is already resolved and cannot be rescored');
+END;
+
+-- Deleting a losing call is the simplest way to fake a track record.
+CREATE TRIGGER IF NOT EXISTS submissions_no_delete
+BEFORE DELETE ON submissions
+BEGIN
+    SELECT RAISE(ABORT, 'submissions cannot be deleted');
+END;
