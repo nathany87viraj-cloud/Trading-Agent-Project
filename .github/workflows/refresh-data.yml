@@ -22,6 +22,21 @@
 #
 # Both jobs push to main, which triggers the Vercel deploy -- so the published
 # dashboard follows the archive without a second moving part.
+#
+# Why submission scoring is NOT a step here
+# ─────────────────────────────────────────
+# Resolving matured submissions is the obvious thing to bolt onto a job that
+# has just refreshed prices, and it does not belong here. This workflow acts on
+# committed public data; submissions are a customer's private record, live in a
+# gitignored database, and are deliberately stripped from the published
+# snapshot by snapshot_for_deploy.py. A runner therefore has zero submissions
+# to resolve and always will -- the step would be a green checkmark over an
+# empty table, which is worse than nothing because it looks like coverage.
+#
+# Resolution runs where the submissions database lives: on a deployment, a
+# cron beside the price ingest; today, backend/scripts/resolve_submissions.py.
+# The API also resolves matured calls on read, so a scorecard cannot report a
+# stale number even if nothing is scheduled at all.
 
 name: Refresh data
 

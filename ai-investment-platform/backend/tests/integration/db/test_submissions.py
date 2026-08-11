@@ -289,3 +289,56 @@ class TestScorecard:
         assert card["scored"] == 0
         assert card["accuracy"] is None
         assert "resolve" in card["note"]
+
+
+class TestSelfHealingScores:
+    """
+    The read path resolves matured calls before reporting.
+
+    Without this, a scorecard's accuracy silently means "as of whenever a
+    scheduled job last ran" — and a number whose meaning depends on cron is
+    exactly what this platform exists not to produce.
+    """
+
+    def test_the_api_resolves_before_reporting(self, conn, tenant, monkeypatch):
+        from invest_platform.api import main
+
+        _backdated(conn, tenant, direction="LONG")
+        assert svc.scorecard(conn, tenant)["scored"] == 0  # nothing resolved yet
+
+        monkeypatch.setattr(main, "database_is_readonly", lambda: False)
+        main._refresh_scores(conn, tenant)
+
+        assert svc.scorecard(conn, tenant)["scored"] == 1
+
+    def test_a_read_only_database_is_left_alone(self, conn, tenant, monkeypatch):
+        """
+        The deployed dashboard serves a read-only snapshot. Attempting a write
+        there would turn a working page into a 500 — and there are no
+        submissions in it to resolve anyway.
+        """
+        from invest_platform.api import main
+
+        _backdated(conn, tenant, direction="LONG")
+        monkeypatch.setattr(main, "database_is_readonly", lambda: True)
+        main._refresh_scores(conn, tenant)
+
+        assert svc.scorecard(conn, tenant)["scored"] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM submissions WHERE resolved_at IS NOT NULL"
+        ).fetchone()[0] == 0
+
+    def test_resolving_on_read_is_scoped_to_the_caller(self, conn, monkeypatch):
+        """A read by one tenant must not resolve another's book."""
+        from invest_platform.api import main
+
+        a, _ = svc.create_tenant(conn, "Firm A")
+        b, _ = svc.create_tenant(conn, "Firm B")
+        _backdated(conn, a, direction="LONG")
+        _backdated(conn, b, direction="LONG")
+
+        monkeypatch.setattr(main, "database_is_readonly", lambda: False)
+        main._refresh_scores(conn, a)
+
+        assert svc.scorecard(conn, a)["scored"] == 1
+        assert svc.scorecard(conn, b)["scored"] == 0

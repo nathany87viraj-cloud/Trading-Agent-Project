@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from invest_platform.infrastructure.db import queries
+from invest_platform.config.settings import database_is_readonly
 from invest_platform.infrastructure.db.session import get_connection
 from invest_platform.services import (
     allocation_service,
@@ -270,6 +271,27 @@ def _tenant(conn, api_key: str | None):
     return tenant
 
 
+def _refresh_scores(conn, tenant) -> None:
+    """
+    Resolve anything matured before reporting on it.
+
+    A read with a write side effect, which is a deliberate trade. The
+    alternative is a scorecard whose accuracy depends on whether a scheduled
+    job ran, and a number that silently means "as of whenever someone last
+    remembered" is exactly the kind of thing this platform exists not to
+    produce. Resolution is idempotent and touches only rows whose horizon has
+    already elapsed, so doing it on read costs a query and cannot change an
+    answer that was already correct.
+
+    Skipped when the database is read-only — the deployed dashboard serves a
+    snapshot with no submissions in it, and attempting a write there would
+    turn a working page into a 500.
+    """
+    if database_is_readonly():
+        return
+    submission_service.resolve_matured(conn, tenant)
+
+
 @app.post("/api/v1/predictions", status_code=201)
 def create_prediction(
     body: SubmissionIn, x_api_key: str | None = Header(None)
@@ -305,8 +327,10 @@ def list_predictions(
     """Your calls, newest first. Scoped to your tenant in SQL."""
     conn = get_connection()
     try:
+        tenant = _tenant(conn, x_api_key)
+        _refresh_scores(conn, tenant)
         return submission_service.list_submissions(
-            conn, _tenant(conn, x_api_key), predictor=predictor, limit=limit
+            conn, tenant, predictor=predictor, limit=limit
         )
     finally:
         conn.close()
@@ -337,9 +361,9 @@ def get_scorecard(
     """
     conn = get_connection()
     try:
-        return submission_service.scorecard(
-            conn, _tenant(conn, x_api_key), predictor=predictor
-        )
+        tenant = _tenant(conn, x_api_key)
+        _refresh_scores(conn, tenant)
+        return submission_service.scorecard(conn, tenant, predictor=predictor)
     finally:
         conn.close()
 
