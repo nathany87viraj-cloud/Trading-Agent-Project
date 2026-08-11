@@ -245,6 +245,16 @@ class Signal(str, Enum):
     DIVIDEND = "DIVIDEND"
     SECTOR_TREND = "SECTOR_TREND"
 
+    # Intraday signals. Separate values rather than reusing PRICE_TREND
+    # because the roster forbids two agents on the same side from sharing a
+    # signal set -- and because a claim about a 2-hour VWAP and one about a
+    # 200-day average are not the same kind of evidence, however similar the
+    # arithmetic looks.
+    INTRADAY_VWAP = "INTRADAY_VWAP"
+    INTRADAY_RANGE = "INTRADAY_RANGE"
+    INTRADAY_TREND = "INTRADAY_TREND"
+    INTRADAY_GAP = "INTRADAY_GAP"
+
 
 class ClaimVerdict(str, Enum):
     """

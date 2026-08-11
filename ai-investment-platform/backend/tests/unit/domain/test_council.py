@@ -7,7 +7,7 @@ that provably saw no peer output.
 """
 import pytest
 
-from invest_platform.config import roster
+from invest_platform.config import intraday_roster, roster
 from invest_platform.domain.enums import (
     AgentFamily,
     DebateRound,
@@ -51,11 +51,33 @@ class TestRoster:
 
     def test_every_signal_is_covered_by_someone(self) -> None:
         """
-        All seven scoring axes must be argued by at least one agent, or that
-        axis produces no attribution data at all.
+        Every scoring axis must be argued by at least one agent, or that axis
+        produces no attribution data at all.
+
+        Checked across BOTH rosters. Signals now span two councils — the daily
+        one reasons over 30-180 day horizons, the intraday one over hours, and
+        they are deliberately separate because averaging a 90-day thesis with a
+        two-hour one produces a number that is not a view about anything. The
+        guarantee this test exists for is unchanged: no signal exists that
+        nobody argues from.
         """
         covered = {s for m in roster.COUNCIL for s in m.primary_signals}
+        covered |= {
+            s for m in intraday_roster.INTRADAY_MANDATES for s in m.primary_signals
+        }
         assert covered == set(Signal)
+
+    def test_the_two_rosters_share_no_signals(self) -> None:
+        """
+        A signal argued by both councils would make an intraday claim and a
+        multi-month claim look like corroboration of each other when they are
+        answers to different questions.
+        """
+        daily = {s for m in roster.COUNCIL for s in m.primary_signals}
+        intraday = {
+            s for m in intraday_roster.INTRADAY_MANDATES for s in m.primary_signals
+        }
+        assert not (daily & intraday)
 
     def test_no_two_same_side_agents_share_a_lens(self) -> None:
         """The decorrelation property the roster exists to provide."""
