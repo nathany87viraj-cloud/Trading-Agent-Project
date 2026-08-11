@@ -7,3 +7,9 @@ backend/data/*.db-wal
 backend/data/*.db-shm
 *.egg-info/
 .DS_Store
+
+# Secrets. Never commit an API key — GitHub scans public repos for them
+# and providers auto-revoke, so this costs you the key as well as the leak.
+.env
+.env.*
+!.env.example
