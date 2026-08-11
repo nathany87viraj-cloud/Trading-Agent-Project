@@ -1,0 +1,14 @@
+# Repo-root ignores. The per-project .gitignore inside ai-investment-platform/
+# does not cover files sitting here, which is how a credential ended up
+# tracked-able at the top level.
+
+# Any env file, anywhere, under any name. The earlier patterns (.env, .env.*)
+# matched only names STARTING with ".env" — so `massive.env`, `prod.env`, and
+# `keys.env` all slipped through. A secret should not depend on the author
+# guessing the naming convention.
+*.env
+.env
+!.env.example
+!*.env.example
+
+.DS_Store
