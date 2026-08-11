@@ -23,6 +23,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 
+from invest_platform.config.env_file import load_env_file
 from invest_platform.infrastructure.market_data import massive_adapter as ma
 
 
@@ -33,6 +34,10 @@ def main() -> None:
                         help="1m | 5m | 15m | 30m | 1h | 1d")
     parser.add_argument("--days", type=int, default=5)
     args = parser.parse_args()
+
+    # Read .env before touching the adapter, so a key in the file works
+    # exactly like one exported in the shell.
+    load_env_file()
 
     try:
         ma.api_key()
