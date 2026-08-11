@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 
 from invest_platform.config.settings import DB_PATH
 from invest_platform.config.universe import PHASE0_UNIVERSE
+from invest_platform.infrastructure.db import bar_repository
 from invest_platform.infrastructure.db.session import get_connection
 from invest_platform.infrastructure.market_data.yfinance_adapter import Bar, fetch_daily_bars
 
@@ -64,39 +65,14 @@ def upsert_instrument(conn: sqlite3.Connection, symbol: str, exchange: str, sect
     return instrument_id
 
 
+# Bar writing lives in infrastructure/db/bar_repository.py, shared with the
+# intraday ingest. Two copies of the same upsert differing only in an
+# interval literal is how a conflict clause gets fixed in one and not the
+# other.
 def upsert_bars(conn: sqlite3.Connection, instrument_id: str, bars: list[Bar]) -> int:
-    now = datetime.now(timezone.utc).isoformat()
-    conn.executemany(
-        """
-        INSERT INTO price_bars
-            (instrument_id, ts, interval, open, high, low, close, adj_close, volume, source, ingested_at)
-        VALUES (?, ?, '1d', ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (instrument_id, interval, ts) DO UPDATE SET
-            open        = excluded.open,
-            high        = excluded.high,
-            low         = excluded.low,
-            close       = excluded.close,
-            adj_close   = excluded.adj_close,
-            volume      = excluded.volume,
-            ingested_at = excluded.ingested_at
-        """,
-        [
-            (
-                instrument_id,
-                bar["ts"],
-                bar["open"],
-                bar["high"],
-                bar["low"],
-                bar["close"],
-                bar["adj_close"],
-                bar["volume"],
-                SOURCE,
-                now,
-            )
-            for bar in bars
-        ],
+    return bar_repository.upsert_bars(
+        conn, instrument_id, bars, interval="1d", source=SOURCE
     )
-    return len(bars)
 
 
 def main() -> None:

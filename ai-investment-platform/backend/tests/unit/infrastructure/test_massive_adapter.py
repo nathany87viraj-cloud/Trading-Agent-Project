@@ -256,3 +256,49 @@ class TestEnvFileDiscovery:
         # Nearest wins when both exist, so a project-local file beats the top.
         (package_root / ".env").write_text("A=2\n")
         assert env_file.find_env_file((package_root, git_root)) == package_root / ".env"
+
+
+class TestSymbolTranslation:
+    """
+    Yahoo writes BRK-B, Massive writes BRK.B. The universe is stored in
+    Yahoo's spelling because that is where the daily archive came from.
+
+    Worth a test because of how it fails: Massive answers an unknown ticker
+    with HTTP 200 and an empty result set, so the wrong spelling looks like a
+    stock that simply did not trade — which is exactly what happened to BRK-B
+    on the first full ingest while every other symbol worked.
+    """
+
+    @pytest.mark.parametrize("universe,provider", [
+        ("BRK-B", "BRK.B"),
+        ("brk-b", "BRK.B"),      # case-normalised on the way through
+        ("AAPL", "AAPL"),        # untouched
+        ("BRK.B", "BRK.B"),      # already provider-spelled
+    ])
+    def test_class_suffixes_are_translated(self, universe, provider):
+        assert ma.to_provider_symbol(universe) == provider
+
+    @pytest.mark.parametrize("symbol", ["ABC-DEF", "A-BC", "SOME-THING"])
+    def test_other_hyphens_are_left_alone(self, symbol):
+        """
+        Narrow on purpose — only a trailing single letter. A broader rule
+        would mangle legitimate hyphenated symbols into unknown tickers,
+        reintroducing the same silent-empty failure it exists to prevent.
+        """
+        assert ma.to_provider_symbol(symbol) == symbol
+
+    def test_the_translated_symbol_reaches_the_request(self):
+        sent = []
+        ma.fetch_intraday_bars("BRK-B", getter=_fake([{"results": []}], sent), key="k")
+        assert "/ticker/BRK.B/" in sent[0]
+
+
+class TestRetryBudget:
+    def test_patience_exceeds_the_free_tier_refill_window(self):
+        """
+        The free tier's quota refills on a 60-second window. An earlier budget
+        of 4 attempts x 13s = 52s sat just under it and failed three symbols
+        of twenty on the first real run — enough patience to pass a test, not
+        enough to finish the job.
+        """
+        assert ma.MAX_RETRIES * ma.BACKOFF_SECONDS > 60

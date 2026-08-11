@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import ssl
 import time
 import urllib.error
@@ -67,7 +68,12 @@ BASE_URL = "https://api.polygon.io"
 # Free tier allows 5 calls/minute. Rather than sleep 12s between every request
 # unconditionally -- which would make a paid key needlessly slow -- back off
 # only when the server actually says to.
-MAX_RETRIES = 4
+#
+# Six attempts at 13s covers 78 seconds, comfortably past the 60-second window
+# the quota refills on. An earlier value of four (52s) sat just under it, and
+# duly failed three symbols of twenty on the first full run: enough patience to
+# look correct in testing, not enough to finish the job.
+MAX_RETRIES = 6
 BACKOFF_SECONDS = 13.0
 
 # Massive caps a page at 50,000 aggregates. Asking for the maximum minimises
@@ -102,6 +108,27 @@ _INTERVALS: dict[str, tuple[int, str]] = {
     "1h": (1, "hour"),
     "1d": (1, "day"),
 }
+
+
+# Share classes are punctuated differently by provider: Yahoo writes BRK-B,
+# Massive writes BRK.B. The universe is stored in Yahoo's spelling because
+# that is where the daily archive came from, so translate on the way out.
+#
+# This matters more than a formatting nit because of HOW it fails: Massive
+# answers an unknown ticker with HTTP 200 and an empty result set, so BRK-B
+# silently produced zero bars while every other symbol worked. A wrong ticker
+# should look like a missing stock, not like a quiet market.
+#
+# Narrow on purpose -- only a trailing single letter after a hyphen. Broader
+# rules would mangle legitimate hyphenated symbols.
+_CLASS_SUFFIX = re.compile(r"^([A-Z]+)-([A-Z])$")
+
+
+def to_provider_symbol(symbol: str) -> str:
+    """Universe spelling (BRK-B) to Massive's (BRK.B)."""
+    upper = symbol.strip().upper()
+    match = _CLASS_SUFFIX.match(upper)
+    return f"{match.group(1)}.{match.group(2)}" if match else upper
 
 
 def _resolve_interval(interval: str) -> tuple[int, str]:
@@ -276,7 +303,7 @@ def _fetch_range(
     getter = getter or _default_get
 
     path = (
-        f"/v2/aggs/ticker/{urllib.parse.quote(symbol.strip().upper())}"
+        f"/v2/aggs/ticker/{urllib.parse.quote(to_provider_symbol(symbol))}"
         f"/range/{multiplier}/{timespan}/{start.isoformat()}/{end.isoformat()}"
     )
     query = urllib.parse.urlencode({
